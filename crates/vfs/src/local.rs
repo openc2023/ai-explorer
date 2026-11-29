@@ -1,5 +1,7 @@
 use std::cmp::Ordering;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::cancel::Cancel;
 use crate::caps::Caps;
@@ -8,14 +10,58 @@ use crate::error::{VfsError, VfsResult};
 use crate::page::{ListPage, ListReq, Sort, SortKey};
 use crate::traits::{BoxFuture, Vfs};
 
+/// 目录缓存有效期：短到能容忍外部变更，长到覆盖一次滚动加载。
+const CACHE_TTL: Duration = Duration::from_secs(3);
+
+#[derive(Debug)]
+struct CacheEntry {
+    dir: PathBuf,
+    stamp: i64,
+    at: Instant,
+    /// 已按默认排序（名称、目录优先）排好的条目。
+    entries: Arc<Vec<Entry>>,
+}
+
 /// 本地磁盘 provider。
-#[derive(Debug, Default, Clone, Copy)]
-pub struct LocalFs;
+///
+/// 带一层"单目录"缓存：分页、滚动追加、2 秒自动刷新都会重复列举同一目录，
+/// 没有缓存时翻 10 页会把目录扫 10 遍。缓存以目录 mtime 为失效键，TTL 3 秒。
+#[derive(Debug, Default)]
+pub struct LocalFs {
+    cache: Mutex<Option<CacheEntry>>,
+}
 
 impl LocalFs {
     pub fn new() -> Self {
-        Self
+        Self { cache: Mutex::new(None) }
     }
+
+    fn cached(&self, dir: &Path, stamp: i64) -> Option<Arc<Vec<Entry>>> {
+        let guard = self.cache.lock().ok()?;
+        let hit = guard.as_ref()?;
+        if hit.dir == dir && hit.stamp == stamp && hit.at.elapsed() < CACHE_TTL {
+            Some(hit.entries.clone())
+        } else {
+            None
+        }
+    }
+
+    fn store(&self, dir: &Path, stamp: i64, entries: Arc<Vec<Entry>>) {
+        if let Ok(mut guard) = self.cache.lock() {
+            *guard = Some(CacheEntry {
+                dir: dir.to_path_buf(),
+                stamp,
+                at: Instant::now(),
+                entries,
+            });
+        }
+    }
+}
+
+fn dir_stamp(dir: &Path) -> VfsResult<i64> {
+    let meta = std::fs::metadata(dir).map_err(|e| VfsError::from_io(&e))?;
+    // 目录 mtime 不可用的平台上退化为 0：缓存仍可用，只是无法感知外部变更。
+    Ok(meta.modified().ok().and_then(to_unix_ms).unwrap_or(0))
 }
 
 impl Vfs for LocalFs {
@@ -32,33 +78,32 @@ impl Vfs for LocalFs {
             if cancel.is_cancelled() {
                 return Err(VfsError::Cancelled);
             }
-            let rd = std::fs::read_dir(&req.dir).map_err(|e| VfsError::from_io(&e))?;
 
-            let mut entries = Vec::new();
-            let mut checked = 0usize;
-            for item in rd {
-                if checked % 256 == 0 && cancel.is_cancelled() {
-                    return Err(VfsError::Cancelled);
+            let stamp = dir_stamp(&req.dir)?;
+            let all = match self.cached(&req.dir, stamp) {
+                Some(entries) => entries,
+                None => {
+                    let entries = Arc::new(scan_dir(&req.dir, cancel)?);
+                    self.store(&req.dir, stamp, entries.clone());
+                    entries
                 }
-                checked += 1;
+            };
 
-                // 单个条目读不到（权限、竞态删除）不应让整页失败。
-                let Ok(item) = item else { continue };
-                let path = item.path();
-                let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-                let name = item.file_name().to_string_lossy().into_owned();
-                entries.push(entry_from(&name, &meta));
-            }
-
-            sort_entries(&mut entries, req.sort);
-
-            let total = entries.len();
+            let total = all.len();
             let offset = req.offset().min(total);
             let end = offset.saturating_add(req.limit).min(total);
-            let page = entries[offset..end].to_vec();
-            let next = if end < total { Some(end.to_string()) } else { None };
 
-            Ok(ListPage { entries: page, next, total: Some(total as u64) })
+            let entries = if is_default_sort(&req.sort) {
+                all[offset..end].to_vec()
+            } else {
+                // 非默认排序：只对索引排序，避免把 10 万条目整体克隆一遍。
+                let mut idx: Vec<usize> = (0..total).collect();
+                idx.sort_by(|&a, &b| cmp_entries(&all[a], &all[b], req.sort));
+                idx[offset..end].iter().map(|&i| all[i].clone()).collect()
+            };
+
+            let next = if end < total { Some(end.to_string()) } else { None };
+            Ok(ListPage { entries, next, total: Some(total as u64) })
         })
     }
 
@@ -72,76 +117,104 @@ impl Vfs for LocalFs {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.display().to_string());
-            Ok(entry_from(&name, &meta))
+            Ok(entry_from(&name, Some(meta.file_type()), Some(&meta)))
         })
     }
 }
 
-fn entry_from(name: &str, meta: &std::fs::Metadata) -> Entry {
-    let ft = meta.file_type();
-    let kind = if ft.is_dir() {
-        Kind::Dir
-    } else if ft.is_symlink() {
-        Kind::Symlink
-    } else if ft.is_file() {
-        Kind::File
-    } else {
-        Kind::Other
+/// 扫描目录并按默认排序返回。取消在条数边界检查。
+fn scan_dir(dir: &Path, cancel: &Cancel) -> VfsResult<Vec<Entry>> {
+    let rd = std::fs::read_dir(dir).map_err(|e| VfsError::from_io(&e))?;
+
+    let mut entries = Vec::new();
+    let mut checked = 0usize;
+    for item in rd {
+        if checked % 256 == 0 && cancel.is_cancelled() {
+            return Err(VfsError::Cancelled);
+        }
+        checked += 1;
+
+        // 单个条目读不到（权限、竞态删除）不应让整页失败。
+        let Ok(item) = item else { continue };
+        let name = item.file_name().to_string_lossy().into_owned();
+        let ft = item.file_type().ok();
+        // Windows 上 DirEntry::metadata 直接复用目录枚举时缓存的数据，不再逐条 stat；
+        // 换成 symlink_metadata(&path) 会让 2 万条目录多出 2 万次系统调用（实测 850ms → 见 bench）。
+        let meta = item.metadata().ok();
+        entries.push(entry_from(&name, ft, meta.as_ref()));
+    }
+
+    entries.sort_by(|a, b| cmp_entries(a, b, Sort::default()));
+    Ok(entries)
+}
+
+fn entry_from(
+    name: &str,
+    ft: Option<std::fs::FileType>,
+    meta: Option<&std::fs::Metadata>,
+) -> Entry {
+    let kind = match ft {
+        Some(f) if f.is_dir() => Kind::Dir,
+        Some(f) if f.is_symlink() => Kind::Symlink,
+        Some(f) if f.is_file() => Kind::File,
+        _ => Kind::Other,
     };
 
     Entry {
         name: name.to_string(),
         kind,
-        size: if kind == Kind::File { Some(meta.len()) } else { None },
-        mtime_ms: meta.modified().ok().and_then(to_unix_ms),
-        readonly: meta.permissions().readonly(),
+        size: if kind == Kind::File { meta.map(|m| m.len()) } else { None },
+        mtime_ms: meta.and_then(|m| m.modified().ok()).and_then(to_unix_ms),
+        readonly: meta.map(|m| m.permissions().readonly()).unwrap_or(false),
         hidden: is_hidden(name, meta),
     }
 }
 
 #[cfg(windows)]
-fn is_hidden(_name: &str, meta: &std::fs::Metadata) -> bool {
+fn is_hidden(_name: &str, meta: Option<&std::fs::Metadata>) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
-    meta.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0
+    meta.map(|m| m.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0).unwrap_or(false)
 }
 
 #[cfg(not(windows))]
-fn is_hidden(name: &str, _meta: &std::fs::Metadata) -> bool {
+fn is_hidden(name: &str, _meta: Option<&std::fs::Metadata>) -> bool {
     name.starts_with('.')
 }
 
-fn sort_entries(entries: &mut [Entry], sort: Sort) {
-    entries.sort_by(|a, b| {
-        if sort.dirs_first {
-            let da = a.kind.is_dir();
-            let db = b.kind.is_dir();
-            if da != db {
-                // 目录优先，且不随 `desc` 翻转（与资源管理器一致）。
-                return if da { Ordering::Less } else { Ordering::Greater };
-            }
+fn is_default_sort(sort: &Sort) -> bool {
+    sort.key == SortKey::Name && !sort.desc && sort.dirs_first
+}
+
+fn cmp_entries(a: &Entry, b: &Entry, sort: Sort) -> Ordering {
+    if sort.dirs_first {
+        let da = a.kind.is_dir();
+        let db = b.kind.is_dir();
+        if da != db {
+            // 目录优先，且不随 `desc` 翻转（与资源管理器一致）。
+            return if da { Ordering::Less } else { Ordering::Greater };
         }
+    }
 
-        let base = match sort.key {
-            SortKey::Name => Ordering::Equal,
-            SortKey::Size => cmp_opt(a.size, b.size),
-            SortKey::Mtime => cmp_opt(a.mtime_ms, b.mtime_ms),
-            SortKey::Extension => {
-                let ea = a.ext().unwrap_or_default();
-                let eb = b.ext().unwrap_or_default();
-                natural_cmp(&ea, &eb)
-            }
-        };
-
-        // 主键相同则按名字，保证顺序稳定、可复现。
-        let ord = if base == Ordering::Equal { natural_cmp(&a.name, &b.name) } else { base };
-
-        if sort.desc {
-            ord.reverse()
-        } else {
-            ord
+    let base = match sort.key {
+        SortKey::Name => Ordering::Equal,
+        SortKey::Size => cmp_opt(a.size, b.size),
+        SortKey::Mtime => cmp_opt(a.mtime_ms, b.mtime_ms),
+        SortKey::Extension => {
+            let ea = a.ext().unwrap_or_default();
+            let eb = b.ext().unwrap_or_default();
+            natural_cmp(&ea, &eb)
         }
-    });
+    };
+
+    // 主键相同则按名字，保证顺序稳定、可复现。
+    let ord = if base == Ordering::Equal { natural_cmp(&a.name, &b.name) } else { base };
+
+    if sort.desc {
+        ord.reverse()
+    } else {
+        ord
+    }
 }
 
 /// 未知值（`None`）排最后，无论升序降序都先比较"有没有值"。
