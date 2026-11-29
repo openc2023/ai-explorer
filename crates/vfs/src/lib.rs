@@ -12,6 +12,7 @@ pub mod entry;
 pub mod error;
 pub mod local;
 pub mod page;
+pub mod preview;
 pub mod traits;
 
 pub use cancel::Cancel;

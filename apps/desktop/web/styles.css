@@ -52,6 +52,7 @@
   --shadow: 0 0 12px rgba(76, 141, 255, 0.45);
   --ico-bg: 16%;
   --ico-border: 34%;
+  --overlay-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
 }
 
 /* ---------- 主题：slate（暖中性深色） ---------- */
@@ -770,4 +771,73 @@ body {
 
 ::-webkit-scrollbar-thumb:hover {
   background: var(--scroll-hover);
+}
+
+/* ---------- 快速预览（空格） ---------- */
+
+.preview {
+  position: fixed;
+  top: 36px;
+  right: 0;
+  bottom: 26px;
+  width: min(560px, 46vw);
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+  box-shadow: var(--overlay-shadow);
+  display: grid;
+  grid-template-rows: auto 1fr;
+  z-index: 5;
+}
+
+.preview.hidden {
+  display: none;
+}
+
+.preview-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  min-width: 0;
+}
+
+.preview-name {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.preview-meta {
+  margin-left: auto;
+  font: 11px var(--mono);
+  color: var(--fg-faint);
+  white-space: nowrap;
+}
+
+.preview-close {
+  border: 0;
+  background: transparent;
+  color: var(--fg-faint);
+  font-size: 16px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 4px;
+  cursor: default;
+}
+
+.preview-close:hover {
+  background: var(--panel-3);
+  color: var(--fg);
+}
+
+.preview-body {
+  margin: 0;
+  padding: 12px 14px;
+  overflow: auto;
+  font: 12px/1.55 var(--mono);
+  color: var(--fg);
+  white-space: pre-wrap;
+  word-break: break-word;
 }

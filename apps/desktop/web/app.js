@@ -86,8 +86,23 @@
     ["icon.svg", "file", 2048],
   ];
 
-  function mockList(path, opts) {
-    const base = MOCK_PATHS[path] || MOCK_FALLBACK;
+  const MOCK_PREVIEW = `# AI Explorer
+
+多列视图（Miller Columns）已接入。
+
+- Ctrl+M　切换 列表 / 多列视图
+- Ctrl+\\　双栏
+- Ctrl+T / Ctrl+W　新建 / 关闭标签页
+- F7　新建文件夹
+- F2　重命名　Delete　删除
+- Ctrl+C / Ctrl+V　内部剪贴板
+- 空格　快速预览（本面板）
+
+> 文本预览最多读取 64KB，且按 UTF-8 字符边界截断；
+> 含 NUL 字节的文件会被判为二进制，不做文本渲染。
+`;
+
+  function mockList(path, opts) {    const base = MOCK_PATHS[path] || MOCK_FALLBACK;
     const rows = base
       .map(([name, kind, size]) => ({
         name,
@@ -181,6 +196,14 @@
       return path.replace(/[^\\/]+$/, newName);
     }
     return invoke("rename_path", { path, newName });
+  }
+
+  async function apiPreview(path) {
+    if (!isDesktop) {
+      await new Promise((r) => setTimeout(r, 90));
+      return { text: MOCK_PREVIEW, truncated: false, isBinary: false };
+    }
+    return invoke("read_preview", { path });
   }
 
   // ---------------- 工具 ----------------
@@ -921,6 +944,11 @@
     p.selected = index;
     notify(p);
     ensureVisible(p);
+    if (previewOpen) {
+      const e = p.selected >= 0 ? p.entries[p.selected] : null;
+      if (e && e.kind === "file") openPreviewEntry(e);
+      else closePreview();
+    }
   }
 
   function ensureVisible(p) {
@@ -942,6 +970,7 @@
 
   function navigate(path) {
     if (!path) return;
+    closePreview();
     const changed = path !== activePath();
     setActivePath(path);
     if (state.view === "miller" && changed) {
@@ -998,6 +1027,54 @@
       p.error = String(err && err.message ? err.message : err);
       renderFoot(p);
     }
+  }
+
+  // ---------------- 快速预览（空格） ----------------
+
+  let previewOpen = false;
+  let previewPath = null;
+
+  function closePreview() {
+    previewOpen = false;
+    previewPath = null;
+    const box = $("#preview");
+    if (box) box.classList.add("hidden");
+  }
+
+  async function openPreviewEntry(entry) {
+    const box = $("#preview");
+    const body = $("#preview-body");
+    if (!box || !body) return;
+
+    const full = joinPath(activePath(), entry.name);
+    previewPath = full;
+    $("#preview-name").textContent = entry.name;
+    $("#preview-meta").textContent = `${fmtSize(entry.size)} · ${fmtTime(entry.mtimeMs)}`;
+    body.textContent = "读取中…";
+    box.classList.remove("hidden");
+
+    try {
+      const r = await apiPreview(full);
+      // 期间用户可能已经切走：只渲染仍然是当前目标的结果。
+      if (previewPath !== full) return;
+      body.textContent = r.isBinary
+        ? "二进制文件，暂不支持文本预览。"
+        : r.text + (r.truncated ? "\n\n…（已截断，仅显示前 64KB）" : "");
+    } catch (err) {
+      body.textContent = String(err && err.message ? err.message : err);
+    }
+  }
+
+  function togglePreview() {
+    if (previewOpen) {
+      closePreview();
+      return;
+    }
+    const p = getPane(activePath());
+    const e = selectedEntry(p);
+    if (!e || e.kind !== "file") return;
+    previewOpen = true;
+    openPreviewEntry(e);
   }
 
   // ---------------- 文件操作（复制 / 剪切 / 删除 / 重命名） ----------------
@@ -1123,6 +1200,15 @@
       deleteSelected(p);
       return;
     }
+    if (e.key === " ") {
+      e.preventDefault();
+      togglePreview();
+      return;
+    }
+    if (e.key === "Escape") {
+      closePreview();
+      return;
+    }
     if (e.key === "F2") {
       e.preventDefault();
       renameSelected(p);
@@ -1188,8 +1274,10 @@
 
   async function boot() {
     document.addEventListener("keydown", onKey);
+    const closeBtn = $("#preview-close");
+    if (closeBtn) closeBtn.addEventListener("click", closePreview);
     window.addEventListener("resize", () => {
-      for (const p of panes.values()) renderRows(p);
+      for (const p of panes.values()) notify(p);
     });
 
     try {

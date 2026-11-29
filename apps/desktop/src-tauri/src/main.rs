@@ -38,6 +38,14 @@ struct PlaceDto {
     kind: &'static str,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PreviewDto {
+    text: String,
+    truncated: bool,
+    is_binary: bool,
+}
+
 fn kind_str(kind: Kind) -> &'static str {
     match kind {
         Kind::Dir => "dir",
@@ -238,10 +246,36 @@ async fn rename_path(path: String, new_name: String) -> Result<String, String> {
     .map_err(|e| e.to_string())?
 }
 
+/// 读取文本前缀用于快速预览（最多 64KB，UTF-8 边界截断）。
+#[tauri::command]
+async fn read_preview(path: String, max_bytes: Option<usize>) -> Result<PreviewDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        vfs::preview::read_text_prefix(
+            std::path::Path::new(&path),
+            max_bytes.unwrap_or(64 * 1024),
+        )
+        .map(|p| PreviewDto {
+            text: p.text,
+            truncated: p.truncated,
+            is_binary: p.is_binary,
+        })
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
-            list_dir, places, new_folder, copy_path, move_path, delete_path, rename_path
+            list_dir,
+            places,
+            new_folder,
+            copy_path,
+            move_path,
+            delete_path,
+            rename_path,
+            read_preview
         ])
         .run(tauri::generate_context!())
         .expect("failed to run AI Explorer");

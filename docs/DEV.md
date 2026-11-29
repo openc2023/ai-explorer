@@ -79,7 +79,7 @@ powershell -File scripts/run.ps1
 node tools/make-icon.js
 ```
 
-当前测试规模：`vfs` 12 个（3 单元 + 9 集成），`ops` 11 个，共 23 个。
+当前测试规模：`vfs` 18 个（3 单元 + 9 列表 + 6 预览），`ops` 11 个，共 29 个。
 
 ## 7. 目录
 

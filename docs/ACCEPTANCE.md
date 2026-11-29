@@ -158,3 +158,7 @@ TH1 已进可执行检查；TH3 目前只做了人工检查，未做量化对比
 | O5 拒绝删除根目录 | ✅ 通过 | 同上：返回 `Refused` |
 | O6 Tauri 命令编译（copy/move/delete/rename） | ✅ 通过 | `cargo build -p ai-explorer-desktop` |
 | O7 界面快捷键（Delete/F2/Ctrl+C/V） | ⚠️ 未实测 | 需 GUI 会话；目前只做了语法检查与编译 |
+| PR1 文本预览：普通文本、CRLF、中文 | ✅ 通过 | `crates/vfs/tests/preview.rs` |
+| PR2 UTF-8 边界截断（不产生替换符） | ✅ 通过 | 同上：上限 2 字节时只返回 `"a"` |
+| PR3 二进制识别（前 8KB 含 NUL）与截断标记 | ✅ 通过 | 同上 |
+| PR4 空格/Esc 预览交互 | ⚠️ 未实测 | 需 GUI 会话 |
