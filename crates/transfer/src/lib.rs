@@ -298,13 +298,8 @@ fn copy_once(
         return Err(CopyError::Cancelled);
     }
 
-    if spec.conflict == Conflict::Overwrite && target.exists() {
-        // 显式失败：不能把"删不掉旧目标"吞掉，否则 rename 可能覆盖或行为不确定。
-        fs::remove_file(&target).map_err(|e| {
-            let _ = fs::remove_file(&part);
-            CopyError::Failed(format!("覆盖前删除旧目标失败：{e}"))
-        })?;
-    }
+    // 覆盖：不预删旧目标。临时文件已完整落盘，交给 rename 做原子替换；
+    // 替换失败时旧目标保持原样（Windows 上等价于 MoveFileEx(REPLACE_EXISTING)）。
 
     if let Err(e) = fs::rename(&part, &target) {
         let _ = fs::remove_file(&part);
@@ -526,9 +521,6 @@ fn copy_file_to(
     writer.sync_all().map_err(|e| format!("落盘：{e}"))?;
     drop(writer);
 
-    if target.exists() {
-        fs::remove_file(target).map_err(|e| format!("覆盖前删除旧文件：{e}"))?;
-    }
     fs::rename(&part, target).map_err(|e| {
         let _ = fs::remove_file(&part);
         format!("提交目标：{e}")
