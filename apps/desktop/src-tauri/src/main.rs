@@ -28,6 +28,7 @@ struct PageDto {
     entries: Vec<EntryDto>,
     next: Option<String>,
     total: Option<u64>,
+    truncated: bool,
 }
 
 #[derive(Serialize)]
@@ -98,6 +99,7 @@ async fn list_dir(
             .collect(),
         next: page.next,
         total: page.total,
+        truncated: page.truncated,
     })
 }
 

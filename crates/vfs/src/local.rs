@@ -13,6 +13,17 @@ use crate::traits::{BoxFuture, Vfs};
 /// 目录缓存有效期：短到能容忍外部变更，长到覆盖一次滚动加载。
 const CACHE_TTL: Duration = Duration::from_secs(3);
 
+/// 单目录最多保留多少条。100 万条的目录会吃掉上百 MB，必须设上限并显式告知 UI。
+pub const MAX_ENTRIES_PER_DIR: usize = 200_000;
+
+/// 已排序的索引顺序缓存：排序翻页时不再每页重排整个目录。
+#[derive(Debug)]
+struct OrderCache {
+    dir: PathBuf,
+    stamp: i64,
+    orders: Vec<(Sort, Arc<Vec<usize>>)>,
+}
+
 #[derive(Debug)]
 struct CacheEntry {
     dir: PathBuf,
@@ -20,6 +31,7 @@ struct CacheEntry {
     at: Instant,
     /// 已按默认排序（名称、目录优先）排好的条目。
     entries: Arc<Vec<Entry>>,
+    truncated: bool,
 }
 
 /// 本地磁盘 provider。
@@ -29,32 +41,83 @@ struct CacheEntry {
 #[derive(Debug, Default)]
 pub struct LocalFs {
     cache: Mutex<Option<CacheEntry>>,
+    orders: Mutex<Option<OrderCache>>,
 }
 
 impl LocalFs {
     pub fn new() -> Self {
-        Self { cache: Mutex::new(None) }
+        Self { cache: Mutex::new(None), orders: Mutex::new(None) }
     }
 
-    fn cached(&self, dir: &Path, stamp: i64) -> Option<Arc<Vec<Entry>>> {
+    fn cached(&self, dir: &Path, stamp: i64) -> Option<(Arc<Vec<Entry>>, bool)> {
         let guard = self.cache.lock().ok()?;
         let hit = guard.as_ref()?;
         if hit.dir == dir && hit.stamp == stamp && hit.at.elapsed() < CACHE_TTL {
-            Some(hit.entries.clone())
+            Some((hit.entries.clone(), hit.truncated))
         } else {
             None
         }
     }
 
-    fn store(&self, dir: &Path, stamp: i64, entries: Arc<Vec<Entry>>) {
+    fn store(&self, dir: &Path, stamp: i64, entries: Arc<Vec<Entry>>, truncated: bool) {
         if let Ok(mut guard) = self.cache.lock() {
             *guard = Some(CacheEntry {
                 dir: dir.to_path_buf(),
                 stamp,
                 at: Instant::now(),
                 entries,
+                truncated,
             });
         }
+        // 目录变了，旧的排序索引全部作废。
+        if let Ok(mut orders) = self.orders.lock() {
+            *orders = None;
+        }
+    }
+
+    /// 取（或构建）某个排序下的索引顺序。同一目录 + 同一排序只排一次。
+    fn order_for(
+        &self,
+        dir: &Path,
+        stamp: i64,
+        entries: &Arc<Vec<Entry>>,
+        sort: Sort,
+    ) -> Arc<Vec<usize>> {
+        let mut guard = match self.orders.lock() {
+            Ok(g) => g,
+            Err(_) => {
+                let mut idx: Vec<usize> = (0..entries.len()).collect();
+                idx.sort_by(|&a, &b| cmp_entries(&entries[a], &entries[b], sort));
+                return Arc::new(idx);
+            }
+        };
+
+        let stale = guard
+            .as_ref()
+            .map(|o| o.dir != dir || o.stamp != stamp)
+            .unwrap_or(true);
+        if stale {
+            *guard = Some(OrderCache {
+                dir: dir.to_path_buf(),
+                stamp,
+                orders: Vec::new(),
+            });
+        }
+
+        let cache = guard.as_mut().expect("just initialized");
+        if let Some((_, arc)) = cache.orders.iter().find(|(s, _)| *s == sort) {
+            return arc.clone();
+        }
+
+        let mut idx: Vec<usize> = (0..entries.len()).collect();
+        idx.sort_by(|&a, &b| cmp_entries(&entries[a], &entries[b], sort));
+        let arc = Arc::new(idx);
+
+        cache.orders.push((sort, arc.clone()));
+        if cache.orders.len() > 3 {
+            cache.orders.remove(0);
+        }
+        arc
     }
 }
 
@@ -80,12 +143,13 @@ impl Vfs for LocalFs {
             }
 
             let stamp = dir_stamp(&req.dir)?;
-            let all = match self.cached(&req.dir, stamp) {
-                Some(entries) => entries,
+            let (all, truncated) = match self.cached(&req.dir, stamp) {
+                Some(hit) => hit,
                 None => {
-                    let entries = Arc::new(scan_dir(&req.dir, cancel)?);
-                    self.store(&req.dir, stamp, entries.clone());
-                    entries
+                    let (entries, truncated) = scan_dir(&req.dir, cancel)?;
+                    let arc = Arc::new(entries);
+                    self.store(&req.dir, stamp, arc.clone(), truncated);
+                    (arc, truncated)
                 }
             };
 
@@ -96,14 +160,18 @@ impl Vfs for LocalFs {
             let entries = if is_default_sort(&req.sort) {
                 all[offset..end].to_vec()
             } else {
-                // 非默认排序：只对索引排序，避免把 10 万条目整体克隆一遍。
-                let mut idx: Vec<usize> = (0..total).collect();
-                idx.sort_by(|&a, &b| cmp_entries(&all[a], &all[b], req.sort));
-                idx[offset..end].iter().map(|&i| all[i].clone()).collect()
+                // 排序索引按（目录, 排序方式）缓存：翻页不再每页重排整个目录。
+                let order = self.order_for(&req.dir, stamp, &all, req.sort);
+                order[offset..end].iter().map(|&i| all[i].clone()).collect()
             };
 
             let next = if end < total { Some(end.to_string()) } else { None };
-            Ok(ListPage { entries, next, total: Some(total as u64) })
+            Ok(ListPage {
+                entries,
+                next,
+                total: Some(total as u64),
+                truncated,
+            })
         })
     }
 
@@ -122,17 +190,23 @@ impl Vfs for LocalFs {
     }
 }
 
-/// 扫描目录并按默认排序返回。取消在条数边界检查。
-fn scan_dir(dir: &Path, cancel: &Cancel) -> VfsResult<Vec<Entry>> {
+/// 扫描目录并按默认排序返回。取消在条数边界检查；超过单目录上限时截断并标记。
+fn scan_dir(dir: &Path, cancel: &Cancel) -> VfsResult<(Vec<Entry>, bool)> {
     let rd = std::fs::read_dir(dir).map_err(|e| VfsError::from_io(&e))?;
 
     let mut entries = Vec::new();
     let mut checked = 0usize;
+    let mut truncated = false;
     for item in rd {
         if checked % 256 == 0 && cancel.is_cancelled() {
             return Err(VfsError::Cancelled);
         }
         checked += 1;
+
+        if entries.len() >= MAX_ENTRIES_PER_DIR {
+            truncated = true;
+            break;
+        }
 
         // 单个条目读不到（权限、竞态删除）不应让整页失败。
         let Ok(item) = item else { continue };
@@ -145,7 +219,7 @@ fn scan_dir(dir: &Path, cancel: &Cancel) -> VfsResult<Vec<Entry>> {
     }
 
     entries.sort_by(|a, b| cmp_entries(a, b, Sort::default()));
-    Ok(entries)
+    Ok((entries, truncated))
 }
 
 fn entry_from(

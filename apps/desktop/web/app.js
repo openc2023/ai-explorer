@@ -7,7 +7,11 @@
 
   const ROW_H = 26;
   const PAGE = 500;
-  const MAX_AUTO = 5000;
+  /** 单个目录最多驻留多少条（内存上限，超出就停止追加）。 */
+  const MAX_LOADED = 100_000;
+  /** 最多缓存多少个目录的条目，避免开一堆标签后内存无限涨。 */
+  const MAX_PANES = 12;
+  let renderEpoch = 0;
 
   // ---------------- IPC ----------------
 
@@ -129,6 +133,7 @@
       entries: rows.slice(offset, offset + limit),
       next: offset + limit < rows.length ? String(offset + limit) : null,
       total: rows.length,
+      truncated: false,
     };
   }
 
@@ -485,11 +490,14 @@
         cursor: null,
         done: false,
         pumping: false,
+        truncated: false,
         error: null,
         selected: -1,
         sortKey: "name",
         sortDesc: false,
         scrollTop: 0,
+        epoch: 0,
+        lastUsed: Date.now(),
         el: null,
         listEl: null,
         rowsEl: null,
@@ -501,7 +509,21 @@
       };
       panes.set(path, p);
     }
+    p.lastUsed = Date.now();
     return p;
+  }
+
+  /** 只保留最近用过的若干目录，避免多标签/多列把内存吃满。 */
+  function prunePanes() {
+    if (panes.size <= MAX_PANES) return;
+    const stale = [...panes.entries()]
+      .filter(([, p]) => p.epoch !== renderEpoch)
+      .sort((a, b) => (a[1].lastUsed || 0) - (b[1].lastUsed || 0));
+
+    for (const [path] of stale) {
+      if (panes.size <= MAX_PANES) break;
+      panes.delete(path);
+    }
   }
 
   // ---------------- 渲染：侧栏 / 标签 ----------------
@@ -568,6 +590,7 @@
 
   function buildPane(path, side) {
     const p = getPane(path);
+    p.epoch = renderEpoch;
     const frag = $("#pane-tpl").content.cloneNode(true);
     const root = frag.querySelector(".pane");
     root.dataset.side = side;
@@ -670,6 +693,7 @@
   function renderPanes() {
     const container = $("#panes");
     const tab = currentTab();
+    renderEpoch += 1;
     container.classList.toggle("split", Boolean(tab.right));
     container.innerHTML = "";
 
@@ -682,6 +706,8 @@
       if (!p.entries.length && !p.pumping && !p.done && !p.error) pump(p);
       notify(p);
     }
+
+    prunePanes();
   }
 
   // ---------------- 可编辑地址栏（Ctrl+L / 双击面包屑） ----------------
@@ -803,6 +829,7 @@
 
   function buildColumn(path, side) {
     const p = getPane(path);
+    p.epoch = renderEpoch;
     const col = document.createElement("div");
     col.className = "mcol";
     col.dataset.path = path;
@@ -919,6 +946,9 @@
     const frag = document.createDocumentFragment();
     for (let i = start; i < end; i += 1) frag.appendChild(makeRow(p, p.entries[i], i));
     rowsEl.appendChild(frag);
+
+    // 滚到接近已载入末尾时继续加载下一页。
+    maybeLoadMore(p, end, total);
   }
 
   /** 数据变化后通知所有已注册的视图刷新。 */
@@ -965,6 +995,8 @@
       html = `<span class="err">${escapeHtml(p.error)}</span><button class="retry">重试</button>`;
     } else if (p.pumping) {
       html = `读取中… ${p.entries.length}/${p.total ?? "?"}`;
+    } else if (p.truncated) {
+      html = `目录过大：仅载入前 ${p.entries.length} 项（上限保护）`;
     } else if (!p.done && p.entries.length === 0) {
       html = "空目录";
     } else if (!p.done) {
@@ -1005,30 +1037,35 @@
 
   // ---------------- 数据加载 ----------------
 
+  /** 只取一页；滚动到底再取下一页（真正的分批加载，首屏不被大目录拖住）。 */
   async function pump(p) {
-    if (p.pumping) return;
+    if (p.pumping || p.done || p.error) return;
+    if (p.entries.length >= MAX_LOADED) {
+      p.truncated = true;
+      p.done = true;
+      notify(p);
+      return;
+    }
+
     p.pumping = true;
     notify(p);
-    while (!p.done && p.entries.length < MAX_AUTO) {
-      try {
-        const page = await apiList(p.path, {
-          cursor: p.cursor,
-          limit: PAGE,
-          sortKey: p.sortKey,
-          sortDesc: p.sortDesc,
-        });
-        p.entries.push(...page.entries.filter((e) => state.showHidden || !e.hidden));
-        p.total = page.total ?? p.entries.length;
-        p.cursor = page.next;
-        p.done = page.next == null;
-      } catch (err) {
-        p.error = String(err && err.message ? err.message : err);
-        break;
-      }
-      notify(p);
-      if (p.entries.length >= MAX_AUTO) break;
+    try {
+      const page = await apiList(p.path, {
+        cursor: p.cursor,
+        limit: PAGE,
+        sortKey: p.sortKey,
+        sortDesc: p.sortDesc,
+      });
+      p.entries.push(...page.entries.filter((e) => state.showHidden || !e.hidden));
+      p.total = page.total ?? p.entries.length;
+      p.truncated = Boolean(page.truncated) || p.entries.length >= MAX_LOADED;
+      p.cursor = page.next;
+      p.done = page.next == null || p.truncated;
+    } catch (err) {
+      p.error = String(err && err.message ? err.message : err);
     }
     p.pumping = false;
+
     // 刷新后尽量保住原来的选中项（按名字匹配）。
     if (p.reselectName) {
       const idx = p.entries.findIndex((e) => e.name === p.reselectName);
@@ -1043,6 +1080,13 @@
     notify(p);
   }
 
+  /** 视口接近已载入末尾时继续取下一页。 */
+  function maybeLoadMore(p, end, total) {
+    if (p.done || p.pumping || p.error) return;
+    if (total === 0) return;
+    if (end >= total - 8) pump(p);
+  }
+
   function reloadPane(p, keepSelection = true) {
     if (keepSelection && p.selected >= 0) {
       p.reselectName = p.entries[p.selected] ? p.entries[p.selected].name : null;
@@ -1052,9 +1096,9 @@
     p.cursor = null;
     p.done = false;
     p.error = null;
+    p.truncated = false;
     p.selected = -1;
-    p.scrollTop = 0;
-    if (p.listEl) p.listEl.scrollTop = 0;
+    // 保留滚动位置：刷新/排序后视野不应该跳回顶部。
     pump(p);
   }
 

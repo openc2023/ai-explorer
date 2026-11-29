@@ -69,4 +69,6 @@ pub struct ListPage {
     pub next: Option<String>,
     /// 已知总数（本地 provider 能在一次 read_dir 里得到；远程可能为 `None`）。
     pub total: Option<u64>,
+    /// 目录条目超过单目录上限，只返回了前 N 条。
+    pub truncated: bool,
 }

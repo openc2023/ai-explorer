@@ -195,4 +195,33 @@ fn empty_dir_returns_empty_page() {
     assert!(page.entries.is_empty());
     assert_eq!(page.next, None);
     assert_eq!(page.total, Some(0));
+    assert!(!page.truncated);
+}
+
+#[test]
+fn sorted_paging_is_globally_consistent() {
+    let s = Scratch::new("sorted");
+    for i in 0..60u64 {
+        s.file(&format!("f{i:02}.bin"), (i + 1) as usize);
+    }
+
+    let fs = LocalFs::new();
+    let cancel = Cancel::new();
+    let sort = Sort { key: SortKey::Size, desc: true, dirs_first: true };
+
+    let mut cursor: Option<String> = None;
+    let mut seen: Vec<u64> = Vec::new();
+    loop {
+        let req = ListReq::new(&s.dir).limit(7).sort(sort).cursor(cursor);
+        let page = block_on(fs.list(req, &cancel)).unwrap();
+        seen.extend(page.entries.iter().map(|e| e.size.unwrap()));
+        cursor = page.next;
+        if cursor.is_none() {
+            break;
+        }
+    }
+
+    assert_eq!(seen.len(), 60);
+    let expected: Vec<u64> = (1..=60).rev().collect();
+    assert_eq!(seen, expected, "跨页排序结果应整体降序且不重不漏");
 }

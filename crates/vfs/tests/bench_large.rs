@@ -90,5 +90,23 @@ fn bench_large_dir() {
     let _ = block_on(fs.list(ListReq::new(&dir).limit(500).sort(sort), &cancel)).unwrap();
     eprintln!("按大小降序首屏：{:.1} ms", t2.elapsed().as_secs_f64() * 1000.0);
 
+    // 4) 排序状态下翻完全部页：验证"排序顺序被缓存、不是每页重排"
+    let t3 = Instant::now();
+    let mut cursor = block_on(fs.list(ListReq::new(&dir).limit(500).sort(sort), &cancel))
+        .unwrap()
+        .next;
+    let mut pages = 1;
+    while let Some(c) = cursor {
+        let p = block_on(fs.list(ListReq::new(&dir).limit(500).sort(sort).cursor(Some(c)), &cancel))
+            .unwrap();
+        pages += 1;
+        cursor = p.next;
+    }
+    eprintln!(
+        "排序下翻页：{pages} 页，用时 {:.1} ms（{:.2} ms/页）",
+        t3.elapsed().as_secs_f64() * 1000.0,
+        t3.elapsed().as_secs_f64() * 1000.0 / pages as f64
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }
