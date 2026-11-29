@@ -956,9 +956,15 @@
     attachPathEditor(root.querySelector(".pane-head"), p);
 
     const colhead = root.querySelector(".colhead");
+    p.root = root;
+    buildColhead(colhead, p, root);
+    colhead.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      showColMenu(e.clientX, e.clientY);
+    });
     colhead.addEventListener("click", (e) => {
       const btn = e.target.closest("[data-sort]");
-      if (!btn) return;
+      if (!btn || btn.dataset.dragged) return;
       const key = btn.dataset.sort;
       if (p.sortKey === key) {
         p.sortDesc = !p.sortDesc;
@@ -1487,6 +1493,240 @@
     }
   }
 
+  // ---------------- 列：顺序、宽度、显示（全局，存 localStorage） ----------------
+
+  const COLUMN_DEFS = {
+    name: { label: "名称", sort: "name", align: "left" },
+    mtime: { label: "修改时间", sort: "mtime", align: "right", w: 150, min: 96 },
+    type: { label: "类型", sort: "ext", align: "left", w: 96, min: 48 },
+    size: { label: "大小", sort: "size", align: "right", w: 90, min: 56 },
+  };
+  const COLS_KEY = "ae.cols";
+  const DEFAULT_COLS = { order: ["name", "mtime", "type", "size"], w: {}, hidden: [] };
+
+  function loadCols() {
+    try {
+      const v = JSON.parse(localStorage.getItem(COLS_KEY) || "null");
+      if (v && Array.isArray(v.order)) {
+        const order = v.order.filter((k) => COLUMN_DEFS[k]);
+        for (const k of Object.keys(COLUMN_DEFS)) if (!order.includes(k)) order.push(k);
+        return { order, w: v.w || {}, hidden: (v.hidden || []).filter((k) => k !== "name") };
+      }
+    } catch {
+      /* 读不到就用默认 */
+    }
+    return JSON.parse(JSON.stringify(DEFAULT_COLS));
+  }
+
+  const cols = loadCols();
+
+  function saveCols() {
+    try {
+      localStorage.setItem(COLS_KEY, JSON.stringify(cols));
+    } catch {
+      /* 隐私模式忽略 */
+    }
+  }
+
+  function visibleCols() {
+    return cols.order.filter((k) => !cols.hidden.includes(k));
+  }
+
+  function colWidth(k) {
+    const d = COLUMN_DEFS[k];
+    return Math.max(d.min || 40, cols.w[k] || d.w || 100);
+  }
+
+  function applyCols() {
+    const tpl = ["var(--icon-col)"]
+      .concat(visibleCols().map((k) => (k === "name" ? "minmax(140px, 1fr)" : `${colWidth(k)}px`)))
+      .join(" ");
+    document.documentElement.style.setProperty("--cols", tpl);
+  }
+
+  function typeLabel(entry) {
+    if (entry.kind === "dir") return "文件夹";
+    const i = entry.name.lastIndexOf(".");
+    return i > 0 ? `${entry.name.slice(i + 1).toUpperCase()} 文件` : "文件";
+  }
+
+  function cellFor(k, entry, p) {
+    const el = document.createElement("span");
+    el.className = k;
+    if (k === "name") {
+      el.textContent = entry.name;
+      el.title = entry.name;
+    } else if (k === "mtime") {
+      el.textContent = fmtTime(entry.mtimeMs);
+    } else if (k === "size") {
+      el.textContent = entry.kind === "dir" ? "" : fmtSize(entry.size);
+      if (entry.kind !== "dir" && entry.size != null) el.title = `${entry.size.toLocaleString()} 字节`;
+    } else if (k === "type") {
+      el.textContent = typeLabel(entry);
+    }
+    return el;
+  }
+
+  /** 生成列头：每列一个格子（排序按钮 + 拖动改宽的分隔条），支持拖动列头调整顺序。 */
+  function buildColhead(head, p, root) {
+    head.innerHTML = "";
+    head.appendChild(document.createElement("span"));
+    const vis = visibleCols();
+    const nameAt = vis.indexOf("name");
+    vis.forEach((k, i) => {
+      const d = COLUMN_DEFS[k];
+      const cell = document.createElement("div");
+      cell.className = `colcell align-${d.align}`;
+      cell.dataset.col = k;
+      const btn = document.createElement("button");
+      btn.dataset.sort = d.sort;
+      btn.dataset.label = d.label;
+      btn.textContent = d.label;
+      btn.title = "点击排序 · 拖动调整顺序 · 右键显示/隐藏列";
+      cell.appendChild(btn);
+      if (k !== "name") {
+        // 分隔条放在靠近“名称”的一侧：拖向名称方向变宽（名称列自动让位）。
+        const grip = document.createElement("span");
+        grip.className = "col-grip " + (i > nameAt ? "left" : "right");
+        grip.title = "拖动调整列宽 · 双击恢复默认";
+        grip.addEventListener("pointerdown", (e) => startColResize(e, k, i > nameAt ? -1 : 1));
+        grip.addEventListener("dblclick", (e) => {
+          e.stopPropagation();
+          delete cols.w[k];
+          saveCols();
+          applyCols();
+        });
+        cell.appendChild(grip);
+      }
+      btn.addEventListener("pointerdown", (e) => startColMove(e, k, head, p, root));
+      head.appendChild(cell);
+    });
+    updateColhead(p, root);
+  }
+
+  function startColResize(e, k, dir) {
+    e.preventDefault();
+    e.stopPropagation();
+    const x0 = e.clientX;
+    const w0 = colWidth(k);
+    const grip = e.currentTarget;
+    grip.setPointerCapture(e.pointerId);
+    document.body.classList.add("col-resizing");
+    const move = (ev) => {
+      cols.w[k] = Math.max(COLUMN_DEFS[k].min || 40, Math.min(600, Math.round(w0 + dir * (ev.clientX - x0))));
+      applyCols();
+    };
+    const up = () => {
+      grip.removeEventListener("pointermove", move);
+      grip.removeEventListener("pointerup", up);
+      grip.removeEventListener("pointercancel", up);
+      document.body.classList.remove("col-resizing");
+      saveCols();
+    };
+    grip.addEventListener("pointermove", move);
+    grip.addEventListener("pointerup", up);
+    grip.addEventListener("pointercancel", up);
+  }
+
+  // 拖动列头：移动超过 6px 进入重排，松手按落点插入；没移动就是普通点击（排序）。
+  function startColMove(e, k, head, p, root) {
+    if (e.button !== 0) return;
+    const x0 = e.clientX;
+    let moving = false;
+    let marker = null;
+    const btn = e.currentTarget;
+    btn.setPointerCapture(e.pointerId);
+    const cells = () => [...head.querySelectorAll(".colcell")];
+    const targetIndex = (x) => {
+      const list = cells();
+      for (let i = 0; i < list.length; i++) {
+        const r = list[i].getBoundingClientRect();
+        if (x < r.left + r.width / 2) return i;
+      }
+      return list.length;
+    };
+    const move = (ev) => {
+      if (!moving && Math.abs(ev.clientX - x0) < 6) return;
+      if (!moving) {
+        moving = true;
+        btn.closest(".colcell").classList.add("dragging");
+        marker = document.createElement("div");
+        marker.className = "col-drop-marker";
+        head.appendChild(marker);
+      }
+      const list = cells();
+      const idx = targetIndex(ev.clientX);
+      const hr = head.getBoundingClientRect();
+      const ref = list[Math.min(idx, list.length - 1)].getBoundingClientRect();
+      const x = idx >= list.length ? ref.right : ref.left;
+      marker.style.left = `${x - hr.left - 1}px`;
+    };
+    const up = (ev) => {
+      btn.removeEventListener("pointermove", move);
+      btn.removeEventListener("pointerup", up);
+      btn.removeEventListener("pointercancel", up);
+      if (!moving) return; // 普通点击交给 click 排序
+      btn.dataset.dragged = "1";
+      setTimeout(() => delete btn.dataset.dragged, 0);
+      const vis = visibleCols();
+      let to = targetIndex(ev.clientX);
+      const from = vis.indexOf(k);
+      if (to > from) to -= 1;
+      if (to !== from) {
+        vis.splice(from, 1);
+        vis.splice(to, 0, k);
+        // 隐藏的列保持在原相对位置之后
+        cols.order = vis.concat(cols.order.filter((c) => !vis.includes(c)));
+        saveCols();
+        applyCols();
+        rebuildAllColheads();
+        renderAll();
+      } else {
+        rebuildAllColheads();
+      }
+    };
+    btn.addEventListener("pointermove", move);
+    btn.addEventListener("pointerup", up);
+    btn.addEventListener("pointercancel", up);
+  }
+
+  function rebuildAllColheads() {
+    for (const pane of panes.values()) {
+      if (pane.root) {
+        const head = pane.root.querySelector(".colhead");
+        if (head) buildColhead(head, pane, pane.root);
+      }
+    }
+  }
+
+  function showColMenu(x, y) {
+    const items = Object.keys(COLUMN_DEFS)
+      .filter((k) => k !== "name")
+      .map((k) => ({
+        label: `${cols.hidden.includes(k) ? "　" : "✓ "}${COLUMN_DEFS[k].label}`,
+        action: () => {
+          cols.hidden = cols.hidden.includes(k) ? cols.hidden.filter((c) => c !== k) : cols.hidden.concat(k);
+          saveCols();
+          applyCols();
+          rebuildAllColheads();
+          renderAll();
+        },
+      }));
+    showContextMenu(x, y, items.concat([
+      { separator: true },
+      {
+        label: "恢复默认列（顺序、宽度、显示）",
+        action: () => {
+          Object.assign(cols, JSON.parse(JSON.stringify(DEFAULT_COLS)));
+          saveCols();
+          applyCols();
+          rebuildAllColheads();
+          renderAll();
+        },
+      },
+    ]));
+  }
+
   function makeRow(p, entry, index) {
     const row = document.createElement("div");
     const selected = p.selection && p.selection.size
@@ -1515,20 +1755,9 @@
       ico = makeIcon(entry);
     }
 
-    const name = document.createElement("span");
-    name.className = "name";
-    name.textContent = entry.name;
-    name.title = entry.name;
-
-    const mtime = document.createElement("span");
-    mtime.className = "mtime";
-    mtime.textContent = fmtTime(entry.mtimeMs);
-
-    const size = document.createElement("span");
-    size.className = "size";
-    size.textContent = entry.kind === "dir" ? "" : fmtSize(entry.size);
-
-    row.append(ico, name, mtime, size);
+    // 多列视图固定“名称 + 大小”布局；列表视图按用户的列顺序与显示设置。
+    const order = state.view === "miller" ? ["name", "mtime", "size"] : visibleCols();
+    row.append(ico, ...order.map((k) => cellFor(k, entry, p)));
 
     if (isDesktop) {
       // 交给原生 OLE 拖拽：WebView 自己的 HTML5 拖拽会与 Explorer 不兼容。
@@ -1899,7 +2128,10 @@
     const s = document.documentElement.style;
     s.setProperty("--ui-font", settings.font === "sans" ? "var(--sans)" : "var(--mono)");
     s.setProperty("--name-size", `${settings.nameSize}px`);
-    s.setProperty("--meta-size", `${settings.metaSize}px`);
+    // 时间/大小列不再比文件名小两号：最多小 1px，保证看得清。
+    s.setProperty("--meta-size", `${Math.max(settings.metaSize, settings.nameSize - 1)}px`);
+    s.setProperty("--icon-col", `${Math.max(22, (settings.iconW || 18) + 4)}px`);
+    applyCols();
     s.setProperty("--row-h", `${settings.rowH}px`);
     s.setProperty("--icon-w", `${settings.iconW}px`);
     s.setProperty("--icon-h", `${settings.iconH}px`);
@@ -3824,6 +4056,80 @@
     if (it) setTimeout(() => it.run(), 0);
   }
 
+  // ---------------- 右侧停靠面板（预览 / 搜索） ----------------
+  // 面板打开时工作区让出宽度（--dock-r），左边缘可拖动调宽并记住。参考 OneCommander 的
+  // 停靠预览交互，但只是 CSS 布局，没有额外的线程或轮询。
+
+  const DOCKS = [
+    { id: "preview", key: "ae.dock.preview", cssVar: "--preview-w", def: 520 },
+    { id: "search-panel", key: "ae.dock.search", cssVar: "--search-w", def: 460 },
+  ];
+
+  function dockWidth(d) {
+    let w = d.def;
+    try {
+      w = Number(localStorage.getItem(d.key)) || d.def;
+    } catch {
+      /* ignore */
+    }
+    return Math.max(280, Math.min(w, Math.round(window.innerWidth * 0.6)));
+  }
+
+  function updateDock() {
+    let right = 0;
+    for (const d of DOCKS) {
+      const el = document.getElementById(d.id);
+      document.documentElement.style.setProperty(d.cssVar, `${dockWidth(d)}px`);
+      if (el && !el.classList.contains("hidden")) right = Math.max(right, el.getBoundingClientRect().width);
+    }
+    document.documentElement.style.setProperty("--dock-r", `${Math.round(right)}px`);
+  }
+
+  function initDocks() {
+    for (const d of DOCKS) {
+      const el = document.getElementById(d.id);
+      if (!el) continue;
+      const grip = document.createElement("div");
+      grip.className = "dock-grip";
+      grip.title = "拖动调整宽度 · 双击恢复默认";
+      grip.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        grip.setPointerCapture(e.pointerId);
+        grip.classList.add("active");
+        document.body.classList.add("col-resizing");
+        const move = (ev) => {
+          const w = Math.max(280, Math.min(window.innerWidth - ev.clientX, Math.round(window.innerWidth * 0.6)));
+          try {
+            localStorage.setItem(d.key, String(w));
+          } catch {
+            /* ignore */
+          }
+          updateDock();
+        };
+        const up = () => {
+          grip.classList.remove("active");
+          document.body.classList.remove("col-resizing");
+          grip.removeEventListener("pointermove", move);
+          grip.removeEventListener("pointerup", up);
+        };
+        grip.addEventListener("pointermove", move);
+        grip.addEventListener("pointerup", up);
+      });
+      grip.addEventListener("dblclick", () => {
+        try {
+          localStorage.removeItem(d.key);
+        } catch {
+          /* ignore */
+        }
+        updateDock();
+      });
+      el.appendChild(grip);
+      new MutationObserver(updateDock).observe(el, { attributes: true, attributeFilter: ["class"] });
+    }
+    window.addEventListener("resize", updateDock);
+    updateDock();
+  }
+
   // ---------------- 外部打开请求（命令行 / 打开方式 / 其他实例转发） ----------------
 
   let openPumpStarted = false;
@@ -4277,6 +4583,7 @@
 
     state.nav.stack = [activePath()];
     state.nav.index = 0;
+    initDocks();
     // 外部打开请求：恢复了上次会话时新路径开新标签，否则直接用当前标签。
     firstOpen = !session;
     setTimeout(startOpenPump, 300);

@@ -5,6 +5,7 @@
    ============================================================ */
 
 :root {
+  --icon-col: 22px;
   --row-h: 24px;
   --mono: "Cascadia Mono", "JetBrains Mono", "Consolas", ui-monospace, monospace;
   --sans: "Inter", "Segoe UI Variable Text", "Microsoft YaHei UI", system-ui, sans-serif;
@@ -352,6 +353,8 @@ body {
   grid-template-rows: auto 1fr auto;
   min-width: 0;
   min-height: 0;
+  /* 右侧停靠面板（预览 / 搜索）打开时让出位置，不再遮挡列表的时间、大小列 */
+  margin-right: var(--dock-r, 0px);
 }
 
 .tabbar {
@@ -552,17 +555,87 @@ body {
 /* ---------- 列头与列表 ---------- */
 
 .colhead {
+  position: relative;
   display: grid;
-  grid-template-columns: 22px 1fr 140px 84px;
+  grid-template-columns: var(--cols, 22px 1fr 150px 96px 90px);
   gap: 8px;
-  align-items: center;
+  align-items: stretch;
   padding: 0 10px 0 8px;
-  height: 22px;
+  height: 26px;
   background: var(--panel);
   border-bottom: 1px solid var(--line-soft);
-  font: 10.5px var(--mono);
-  letter-spacing: 0.04em;
-  color: var(--fg-faint);
+  font: 11.5px var(--sans);
+  color: var(--fg-dim);
+  user-select: none;
+}
+
+.colcell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.colcell.align-right {
+  justify-content: flex-end;
+}
+
+.colcell button {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.colcell.dragging {
+  opacity: 0.45;
+}
+
+.col-grip {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  width: 9px;
+  cursor: col-resize;
+  z-index: 1;
+}
+
+.col-grip::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 4px;
+  width: 1px;
+  background: var(--line);
+}
+
+.col-grip:hover::after,
+.col-resizing .col-grip::after {
+  background: var(--accent);
+  width: 2px;
+}
+
+.col-grip.left {
+  left: -9px;
+}
+
+.col-grip.right {
+  right: -9px;
+}
+
+.col-drop-marker {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+body.col-resizing,
+body.col-resizing * {
+  cursor: col-resize !important;
 }
 
 .colhead button {
@@ -610,7 +683,7 @@ body {
 
 .row {
   display: grid;
-  grid-template-columns: 22px 1fr 140px 84px;
+  grid-template-columns: var(--cols, 22px 1fr 150px 96px 90px);
   align-items: center;
   gap: 8px;
   height: var(--row-h);
@@ -644,16 +717,27 @@ body {
 }
 
 .row .mtime,
-.row .size {
+.row .size,
+.row .type {
   font-family: var(--mono);
   font-size: var(--meta-size);
-  color: var(--fg-faint);
+  color: var(--fg-dim);
   text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.row .type {
+  text-align: left;
+  font-family: var(--sans);
 }
 
 .row.selected .mtime,
-.row.selected .size {
-  color: var(--sel-dim);
+.row.selected .size,
+.row.selected .type {
+  color: var(--sel-fg);
+  opacity: 0.85;
 }
 
 /* ---------- 文件类型徽标 ---------- */
@@ -846,7 +930,8 @@ button:focus-visible,
   grid-template-columns: 22px 1fr 64px;
 }
 
-.mcol .row .mtime {
+.mcol .row .mtime,
+.mcol .row .type {
   display: none;
 }
 
@@ -965,7 +1050,7 @@ button:focus-visible,
 
 .transfers {
   position: fixed;
-  right: 12px;
+  right: calc(var(--dock-r, 0px) + 12px);
   bottom: 34px;
   width: min(420px, 46vw);
   max-height: 46vh;
@@ -1058,10 +1143,10 @@ button:focus-visible,
 
 .preview {
   position: fixed;
-  top: 36px;
+  top: 0;
   right: 0;
-  bottom: 26px;
-  width: min(560px, 46vw);
+  bottom: 0;
+  width: var(--preview-w, min(520px, 42vw));
   background: var(--panel);
   border-left: 1px solid var(--line);
   box-shadow: var(--overlay-shadow);
@@ -1326,8 +1411,8 @@ button:focus-visible,
   position: fixed;
   top: 0;
   right: 0;
-  bottom: 24px;
-  width: min(480px, 52vw);
+  bottom: 0;
+  width: var(--search-w, min(460px, 40vw));
   z-index: 30;
   background: var(--panel);
   border-left: 1px solid var(--line);
@@ -1999,4 +2084,26 @@ button:focus-visible,
   .settings-nav {
     display: none;
   }
+}
+
+/* ---------- 停靠面板：左边缘拖动调宽 ---------- */
+
+.dock-grip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 8px;
+  cursor: col-resize;
+  z-index: 2;
+}
+
+.dock-grip:hover,
+.dock-grip.active {
+  background: linear-gradient(to right, transparent 3px, var(--accent) 3px, var(--accent) 5px, transparent 5px);
+}
+
+.preview,
+.search-panel {
+  box-shadow: none;
 }
