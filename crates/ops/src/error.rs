@@ -9,6 +9,8 @@ pub enum OpsError {
     Io { path: PathBuf, message: String, raw: i32 },
     /// 拒绝执行的危险操作（例如删除根目录）。
     Refused(&'static str),
+    /// 目标已存在（还原时不覆盖用户的新文件）。
+    Conflict(PathBuf),
     /// 暂不支持的对象类型（符号链接等）。
     Unsupported(&'static str),
 }
@@ -45,6 +47,7 @@ impl fmt::Display for OpsError {
                 write!(f, "{}：{message}（os error {raw}）", path.display())
             }
             OpsError::Refused(why) => write!(f, "已拒绝：{why}"),
+            OpsError::Conflict(p) => write!(f, "目标已存在：{}", p.display()),
             OpsError::Unsupported(what) => write!(f, "暂不支持：{what}"),
         }
     }

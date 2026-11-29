@@ -1,6 +1,6 @@
 [package]
 name = "ops"
-description = "文件操作：复制 / 移动 / 删除，带取消与冲突策略"
+description = "文件操作：复制 / 移动 / 删除 / 私有回收区，带取消与冲突策略"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,6 +8,3 @@ rust-version.workspace = true
 
 [dependencies]
 vfs = { path = "../vfs" }
-trash = "5"
-
-[dev-dependencies]

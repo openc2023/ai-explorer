@@ -215,14 +215,3 @@ fn cancelled_before_start_returns_cancelled() {
         .unwrap_err();
     assert!(err.is_cancelled());
 }
-
-/// 会在系统回收站留下一个临时文件，因此默认不跑：`cargo test -p ops -- --ignored`
-#[test]
-#[ignore = "会写入系统回收站，按需手动执行"]
-fn recycle_moves_file_to_bin() {
-    let s = Scratch::new("recycle");
-    s.file("trashme.txt", b"x");
-
-    ops::remove_to_recycle_bin(&s.path("trashme.txt")).unwrap();
-    assert!(!s.path("trashme.txt").exists(), "文件应已进入回收站");
-}

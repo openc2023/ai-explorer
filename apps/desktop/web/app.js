@@ -185,9 +185,14 @@
   async function apiDelete(path, permanent = false) {
     if (!isDesktop) {
       await new Promise((r) => setTimeout(r, 40));
-      return null;
+      return permanent ? null : `mock-${Date.now()}`;
     }
     return invoke("delete_path", { path, permanent });
+  }
+
+  async function apiRestore(id) {
+    if (!isDesktop) return null;
+    return invoke("restore_path", { id });
   }
 
   async function apiStamp(path) {
@@ -1085,6 +1090,7 @@
   async function newFolder(p) {
     try {
       const name = await apiNewFolder(p.path);
+      pushUndo({ label: `新建 ${name}`, run: () => apiDelete(joinPath(p.path, name), false) });
       reloadPane(p);
       const started = Date.now();
       const timer = setInterval(() => {
@@ -1174,6 +1180,41 @@
     openPreviewEntry(e);
   }
 
+  // ---------------- 撤销（Ctrl+Z） ----------------
+
+  const undoStack = [];
+
+  function pushUndo(item) {
+    undoStack.push(item);
+    if (undoStack.length > 100) undoStack.shift();
+  }
+
+  let flashTimer = null;
+  function flash(message) {
+    const el = $("#toast");
+    if (!el) return;
+    el.textContent = message;
+    el.classList.remove("hidden");
+    if (flashTimer) clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => el.classList.add("hidden"), 2400);
+  }
+
+  async function undoLast() {
+    const item = undoStack.pop();
+    if (!item) {
+      flash("没有可撤销的操作");
+      return;
+    }
+    try {
+      await item.run();
+      flash(`已撤销：${item.label}`);
+    } catch (err) {
+      flash(`撤销失败：${err && err.message ? err.message : err}`);
+    }
+    closePreview();
+    renderAll();
+  }
+
   // ---------------- 文件操作（复制 / 剪切 / 删除 / 重命名） ----------------
 
   const clipboard = { path: null, mode: "copy" };
@@ -1197,12 +1238,22 @@
 
   async function pasteInto(p) {
     if (!clipboard.path) return;
+    const src = clipboard.path;
+    const name = src.split(/[\\/]/).pop() || src;
     try {
       if (clipboard.mode === "move") {
-        await apiMove(clipboard.path, p.path, "rename");
+        const dest = await apiMove(src, p.path, "rename");
         clipboard.path = null;
+        if (dest) {
+          pushUndo({ label: `移动 ${name}`, run: () => apiMove(dest, parentOf(src), "rename") });
+          flash(`已移动：${name}（Ctrl+Z 撤销）`);
+        }
       } else {
-        await apiCopy(clipboard.path, p.path, "rename");
+        const dest = await apiCopy(src, p.path, "rename");
+        if (dest) {
+          pushUndo({ label: `复制 ${name}`, run: () => apiDelete(dest, false) });
+          flash(`已复制：${name}（Ctrl+Z 撤销）`);
+        }
       }
       reloadPane(p);
     } catch (err) {
@@ -1213,9 +1264,15 @@
   async function deleteSelected(p, permanent = false) {
     const e = selectedEntry(p);
     if (!e) return;
-    if (permanent && !window.confirm(`永久删除「${e.name}」？无法从回收站恢复。`)) return;
+    if (permanent && !window.confirm(`永久删除「${e.name}」？无法从回收区恢复。`)) return;
     try {
-      await apiDelete(joinPath(p.path, e.name), permanent);
+      const id = await apiDelete(joinPath(p.path, e.name), permanent);
+      if (!permanent && id) {
+        pushUndo({ label: `删除 ${e.name}`, run: () => apiRestore(id) });
+        flash(`已移入回收区：${e.name}（Ctrl+Z 还原）`);
+      } else if (permanent) {
+        flash(`已永久删除：${e.name}`);
+      }
       reloadPane(p);
     } catch (err) {
       fail(p, err);
@@ -1228,7 +1285,9 @@
     const name = window.prompt("重命名为", e.name);
     if (!name || name === e.name) return;
     try {
-      await apiRename(joinPath(p.path, e.name), name);
+      const newPath = await apiRename(joinPath(p.path, e.name), name);
+      pushUndo({ label: `重命名 ${e.name}`, run: () => apiRename(newPath, e.name) });
+      flash(`已重命名：${name}（Ctrl+Z 撤销）`);
       reloadPane(p);
       const started = Date.now();
       const timer = setInterval(() => {
@@ -1262,6 +1321,11 @@
     if (e.ctrlKey && e.key.toLowerCase() === "l") {
       e.preventDefault();
       if (p.openPathEditor) p.openPathEditor();
+      return;
+    }
+    if (e.ctrlKey && e.key.toLowerCase() === "z") {
+      e.preventDefault();
+      undoLast();
       return;
     }
     if (e.ctrlKey && e.key.toLowerCase() === "h") {

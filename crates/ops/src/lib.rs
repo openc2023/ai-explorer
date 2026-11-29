@@ -8,11 +8,13 @@
 
 mod copy;
 mod error;
+mod quarantine;
 mod remove;
 
 pub use copy::{copy_entry, move_entry, Conflict, CopyOptions};
 pub use error::{OpsError, OpsResult};
-pub use remove::{remove_entry, remove_to_recycle_bin};
+pub use quarantine::{Quarantine, Quarantined};
+pub use remove::remove_entry;
 
 use std::path::{Path, PathBuf};
 

@@ -794,6 +794,29 @@ body {
   background: var(--scroll-hover);
 }
 
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 42px;
+  transform: translateX(-50%);
+  background: var(--panel-3);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 14px;
+  font: 12px var(--sans);
+  box-shadow: var(--overlay-shadow);
+  z-index: 10;
+  max-width: 70vw;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.toast.hidden {
+  display: none;
+}
+
 /* ---------- 快速预览（空格） ---------- */
 
 .preview {

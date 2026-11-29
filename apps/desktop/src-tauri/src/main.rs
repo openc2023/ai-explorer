@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use ops::{Conflict, CopyOptions};
+use ops::{Conflict, CopyOptions, Quarantine};
 use serde::Serialize;
 use vfs::{Cancel, Kind, ListReq, LocalFs, Sort, SortKey, Vfs};
 
@@ -215,17 +215,51 @@ async fn move_path(
     .map_err(|e| e.to_string())?
 }
 
-/// 删除：默认进回收站；`permanent = true` 时永久删除。
+/// 私有回收区根目录（不依赖系统回收站，见 crates/ops/src/quarantine.rs 的说明）。
+fn quarantine() -> Quarantine {
+    let base = std::env::var("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir());
+    Quarantine::new(base.join("AIExplorer").join("quarantine"))
+}
+
+/// 删除：默认进私有回收区（可撤销）；`permanent = true` 时永久删除。
+/// 返回回收区 id（永久删除时为 null）。
 #[tauri::command]
-async fn delete_path(path: String, permanent: Option<bool>) -> Result<(), String> {
+async fn delete_path(path: String, permanent: Option<bool>) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let p = std::path::Path::new(&path);
         if permanent.unwrap_or(false) {
-            ops::remove_entry(p, &Cancel::new())
+            ops::remove_entry(p, &Cancel::new()).map(|()| None).map_err(|e| e.to_string())
         } else {
-            ops::remove_to_recycle_bin(p)
+            quarantine()
+                .trash(p, &Cancel::new())
+                .map(|item| Some(item.id))
+                .map_err(|e| e.to_string())
         }
-        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 从私有回收区还原。
+#[tauri::command]
+async fn restore_path(id: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        quarantine()
+            .restore(&id)
+            .map(|p| p.to_string_lossy().into_owned())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 清空回收区里的一项（不可撤销）。
+#[tauri::command]
+async fn purge_quarantine(id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        quarantine().purge(&id).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -356,7 +390,9 @@ fn main() {
             rename_path,
             read_preview,
             read_image_data_url,
-            dir_stamp
+            dir_stamp,
+            restore_path,
+            purge_quarantine
         ])
         .run(tauri::generate_context!())
         .expect("failed to run AI Explorer");
