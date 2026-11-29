@@ -3,7 +3,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use task::Cancel;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use task::{Cancel, Config, Scheduler};
 use transfer::{
     finish_move, move_copy_phase, move_tree, resume_move, Control, MoveSpec,
 };
@@ -148,5 +151,41 @@ fn finish_phase_reports_missing_target() {
     let err = finish_move(&journal, &Cancel::new(), |_, _| {}).unwrap_err();
     assert!(err.contains("目标缺失"), "实际错误：{err}");
     assert!(src.join("a.txt").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+
+#[test]
+fn engine_start_move_emits_done_and_removes_source() {
+    let dir = scratch("engine");
+    let (src, dst) = tree(&dir);
+    let engine = transfer::Engine::new(Arc::new(Scheduler::new(Config::default())));
+    let spec = MoveSpec {
+        src: src.clone(),
+        dst: dst.clone(),
+        verify: false,
+        force_two_phase: true,
+    };
+    let t = engine.start_move(spec).expect("start");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if Instant::now() > deadline {
+            panic!("移动任务 10 秒未完成");
+        }
+        match t.events.recv_timeout(Duration::from_millis(200)) {
+            Ok(transfer::Event::Done { path, .. }) => {
+                assert_eq!(path, dst);
+                break;
+            }
+            Ok(transfer::Event::Failed { error, .. }) => panic!("失败：{error}"),
+            Ok(transfer::Event::Cancelled { .. }) => panic!("被取消"),
+            Ok(_) => {}
+            Err(_) => {}
+        }
+    }
+
+    assert!(!src.exists(), "移动完成后源应消失");
+    assert!(dst.join("sub/b.txt").exists());
     let _ = fs::remove_dir_all(&dir);
 }

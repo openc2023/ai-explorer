@@ -8,7 +8,7 @@
 cd C:\Users\USER\Downloads\esp32\ai-explorer
 $env:CARGO_HOME = "$PWD\.toolchain\cargo"; $env:PATH = "$env:CARGO_HOME\bin;$env:PATH"
 $env:TEMP = "$PWD\tmp"; $env:TMP = $env:TEMP
-cargo test            # 74 个测试
+cargo test            # 75 个测试
 ```
 
 | 关注点 | 覆盖 | 位置 |

@@ -231,6 +231,11 @@
     });
   }
 
+  async function apiTransferMove(src, dstDir) {
+    if (!isDesktop) throw new Error("浏览器预览模式没有真实移动");
+    return invoke("transfer_move", { src, dstDir, verify: false });
+  }
+
   async function apiTransferList() {
     if (!isDesktop) return [];
     return invoke("transfer_list");
@@ -1683,7 +1688,7 @@
 
   // ---------------- 文件操作（复制 / 剪切 / 删除 / 重命名） ----------------
 
-  const clipboard = { path: null, mode: "copy" };
+  const clipboard = { path: null, mode: "copy", kind: "file" };
 
   function selectedEntry(p) {
     return p.selected >= 0 ? p.entries[p.selected] : null;
@@ -1699,6 +1704,7 @@
     if (!e) return;
     clipboard.path = joinPath(p.path, e.name);
     clipboard.mode = "copy";
+    clipboard.kind = e.kind;
     renderStatus();
   }
 
@@ -1708,11 +1714,20 @@
     const name = src.split(/[\\/]/).pop() || src;
     try {
       if (clipboard.mode === "move") {
-        const dest = await apiMove(src, p.path, "rename");
-        clipboard.path = null;
-        if (dest) {
+        if (clipboard.kind === "dir") {
+          await apiTransferMove(src, p.path);
+          clipboard.path = null;
+          const dest = joinPath(p.path, name);
           pushUndo({ label: `移动 ${name}`, run: () => apiMove(dest, parentOf(src), "rename") });
-          flash(`已移动：${name}（Ctrl+Z 撤销）`);
+          showTransfers();
+          flash(`已加入移动队列：${name}`);
+        } else {
+          const dest = await apiMove(src, p.path, "rename");
+          clipboard.path = null;
+          if (dest) {
+            pushUndo({ label: `移动 ${name}`, run: () => apiMove(dest, parentOf(src), "rename") });
+            flash(`已移动：${name}（Ctrl+Z 撤销）`);
+          }
         }
       } else {
         const dest = await apiCopy(src, p.path, "rename");

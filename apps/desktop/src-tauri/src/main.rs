@@ -677,6 +677,43 @@ fn transfer_start(
 }
 
 #[tauri::command]
+fn transfer_move(
+    state: State<'_, AppState>,
+    src: String,
+    dst_dir: String,
+    verify: Option<bool>,
+) -> Result<u64, String> {
+    let src_path = PathBuf::from(&src);
+    let name = src_path
+        .file_name()
+        .ok_or_else(|| "源路径没有文件名".to_string())?;
+    let dst = PathBuf::from(&dst_dir).join(name);
+
+    let spec = transfer::MoveSpec {
+        src: src_path,
+        dst,
+        verify: verify.unwrap_or(false),
+        force_two_phase: false,
+    };
+
+    let transfer = state.engine.start_move(spec).map_err(|e| e.to_string())?;
+    let id = transfer.id;
+    state
+        .transfers
+        .lock()
+        .map_err(|e| e.to_string())?
+        .insert(id, TransferEntry {
+            transfer,
+            state: "queued".into(),
+            done: 0,
+            total: None,
+            path: None,
+            error: None,
+        });
+    Ok(id)
+}
+
+#[tauri::command]
 fn transfer_status(state: State<'_, AppState>, id: u64) -> Result<TransferSnapshot, String> {
     let mut guard = state.transfers.lock().map_err(|e| e.to_string())?;
     let entry = guard.get_mut(&id).ok_or_else(|| format!("传输任务不存在：{id}"))?;
@@ -754,7 +791,8 @@ fn main() {
             transfer_list,
             transfer_pause,
             transfer_resume,
-            transfer_cancel
+            transfer_cancel,
+            transfer_move
         ])
         .run(tauri::generate_context!())
         .expect("failed to run AI Explorer");

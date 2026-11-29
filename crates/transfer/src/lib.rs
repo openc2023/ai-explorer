@@ -906,3 +906,43 @@ pub fn resume_move(
         finish_move(journal_path, cancel, |_, _| {})
     }
 }
+
+impl Engine {
+    /// 目录移动：两阶段（复制校验 → 删源），事件/暂停/取消与其他传输一致。
+    pub fn start_move(&self, spec: MoveSpec) -> Result<Transfer, SubmitError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = mpsc::channel();
+        let control = Control::default();
+        let job_control = control.clone();
+        let spec_copy = spec.clone();
+
+        let handle = self.scheduler.submit(ResourceClass::Transfer, Priority::Background, move |cancel, _sink| {
+            let _ = tx.send(Event::Started { id, total: None });
+            let events = tx.clone();
+            let result = (|| {
+                let journal = move_copy_phase(&spec_copy, cancel, &job_control, |done, total| {
+                    let _ = events.send(Event::Progress { id, done, total });
+                })?;
+                finish_move(&journal, cancel, |_, _| {})?;
+                Ok::<(), String>(())
+            })();
+
+            match result {
+                Ok(()) => {
+                    let _ = tx.send(Event::Done { id, path: spec_copy.dst.clone() });
+                    Ok(())
+                }
+                Err(e) if e == "cancelled" => {
+                    let _ = tx.send(Event::Cancelled { id });
+                    Err(e)
+                }
+                Err(e) => {
+                    let _ = tx.send(Event::Failed { id, error: e.clone() });
+                    Err(e)
+                }
+            }
+        })?;
+
+        Ok(Transfer { id, handle, events: rx, control })
+    }
+}
