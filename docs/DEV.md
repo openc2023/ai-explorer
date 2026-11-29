@@ -9,6 +9,12 @@ powershell -File scripts/setup-toolchain.ps1   # 下载 rustup-init → .toolcha
 powershell -File scripts/run.ps1               # 设置环境变量并 cargo run
 ```
 
+> **执行策略**：本机对未签名 `.ps1` 会报 “not digitally signed”（实际策略比
+> `Get-ExecutionPolicy` 显示的 `RemoteSigned` 更严）。不要改机器策略，
+> 用 `run-app.cmd` 启动，或：
+> `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run.ps1`。
+> `-ExecutionPolicy Bypass` 只作用于该次进程。
+
 - Rust 1.100.1（stable，minimal profile，`x86_64-pc-windows-msvc`），装在 `.toolchain/`，**不写系统目录、不改 PATH、不需要管理员**。
 - MSVC 14.44 + Windows SDK（10.0.22621 / 10.0.26100）本机已有，链接正常。
 - 本机没有 PowerShell 7（`pwsh` 不存在），脚本用 Windows PowerShell 5.1 验证。`.ps1` 文件必须带 **UTF-8 BOM**，否则 5.1 会按系统 ANSI 代码页解析，中文注释直接导致语法错误（本仓库脚本已统一加 BOM）。
@@ -150,7 +156,7 @@ ai-explorer/
 
 由此确定两条硬规则：
 
-1. **GUI、系统回收站、系统集成只能在正常用户会话里验证正式构建产物**（`run-app.bat` / `run.ps1` 由用户双击启动），不能用本会话启动的进程代替；
+1. **GUI、系统回收站、系统集成只能在正常用户会话里验证正式构建产物**（`run-app.cmd` / `scripts/run.ps1` 由用户双击或带 Bypass 启动），不能用本会话启动的进程代替；
 2. **不得为了"能测"而绕过或关闭沙箱**。测试环境限制属于已知条件，写进验收清单，而不是绕过它。
 
 自动化测试（cargo test / node 测试）不受此限制，仍应尽可能覆盖底层逻辑。

@@ -55,9 +55,13 @@ cargo test            # 142 passed / 0 failed / 4 ignored
 
 ```powershell
 cd C:\Users\USER\Downloads\esp32\ai-explorer
-powershell -File scripts\run.ps1
-# 或双击 run-app.bat（release 版）
+# 推荐：双击 run-app.cmd，或
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run.ps1
 ```
+
+> 本机执行策略会拦截未签名的 `.ps1`（报“not digitally signed”）。
+> `run-app.cmd` 只在**当前进程**用 `-ExecutionPolicy Bypass`，不修改系统策略；
+> 如果手工跑脚本，也要带 `-ExecutionPolicy Bypass`。
 
 | # | 操作 | 期望 |
 |---|---|---|
