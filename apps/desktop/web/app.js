@@ -1934,7 +1934,7 @@
   async function apiSettings() {
     if (!isDesktop)
       return {
-        version: "0.1.0", autostart: false, autostartStale: false, hotkey: "Ctrl+Alt+E", hotkeyActive: false, hotkeyError: "浏览器预览模式没有全局热键",
+        version: "0.1.0", folderMode: "off", autostart: false, autostartStale: false, hotkey: "Ctrl+Alt+E", hotkeyActive: false, hotkeyError: "浏览器预览模式没有全局热键",
         mftLive: true, portable: false, configDir: "%APPDATA%\\AIExplorer", cacheDir: "%LOCALAPPDATA%\\AIExplorer",
         elevated: false, exe: "ai-explorer-desktop.exe",
       };
@@ -2304,6 +2304,40 @@
       );
       sec.appendChild(settingsLine("", hkState));
       showHk(info);
+      sec.appendChild(
+        settingsRow(
+          "打开文件夹",
+          [
+            ["off", "不接管（用资源管理器）"],
+            ["menu", "仅右键菜单“用 AI Explorer 打开”"],
+            ["default", "设为默认（双击文件夹用本程序）"],
+          ],
+          info ? info.folderMode : "off",
+          async (mode) => {
+            if (!isDesktop) {
+              flash("浏览器预览模式不能修改打开方式");
+              return;
+            }
+            try {
+              await invoke("settings_set_folder_mode", { mode });
+              flash(
+                mode === "default"
+                  ? "已设为默认：双击文件夹会用本程序打开（选“不接管”即可还原）"
+                  : mode === "menu"
+                    ? "已添加右键菜单项"
+                    : "已还原为资源管理器"
+              );
+            } catch (err) {
+              flash(`打开方式：${err && err.message ? err.message : err}`);
+            }
+          }
+        )
+      );
+      sec.appendChild(
+        settingsNote(
+          "只写当前用户注册表，不需要管理员；控制面板、回收站等系统虚拟文件夹仍由资源管理器打开。程序移动位置后请重新选择一次。"
+        )
+      );
       const autoNote = settingsNote(
         info && info.autostartStale
           ? "启动项指向旧位置（程序被移动过），重新打开开关即可修正"
@@ -3790,6 +3824,36 @@
     if (it) setTimeout(() => it.run(), 0);
   }
 
+  // ---------------- 外部打开请求（命令行 / 打开方式 / 其他实例转发） ----------------
+
+  let openPumpStarted = false;
+  let firstOpen = true;
+
+  async function pumpOpenRequests() {
+    let list = [];
+    try {
+      list = await invoke("take_open_requests");
+    } catch {
+      return;
+    }
+    for (const req of list) {
+      const dir = req.isDir ? req.path : parentOf(req.path);
+      if (!req.isDir) state.pendingSelect = { parent: dir, name: baseName(req.path) };
+      // 启动时带的第一个路径直接用当前标签，之后的都开新标签。
+      if (firstOpen) navigate(dir);
+      else newTab(dir);
+      firstOpen = false;
+    }
+    firstOpen = false;
+  }
+
+  function startOpenPump() {
+    if (!isDesktop || openPumpStarted) return;
+    openPumpStarted = true;
+    pumpOpenRequests();
+    setInterval(pumpOpenRequests, 500);
+  }
+
   // ---------------- 键盘 ----------------
 
   function moveSelection(delta, extend = false) {
@@ -4213,6 +4277,9 @@
 
     state.nav.stack = [activePath()];
     state.nav.index = 0;
+    // 外部打开请求：恢复了上次会话时新路径开新标签，否则直接用当前标签。
+    firstOpen = !session;
+    setTimeout(startOpenPump, 300);
 
     // 主题优先，避免首帧闪烁
     const hashTheme = /(?:^|&)theme=([a-z]+)/.exec(hash);

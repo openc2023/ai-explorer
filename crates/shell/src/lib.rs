@@ -92,6 +92,25 @@ pub mod drag {
 /// 系统右键菜单 / 属性对话框（移植自 Keel，见 ctxmenu.rs 文件头）。
 #[cfg(windows)]
 pub mod ctxmenu;
+/// 文件夹默认打开方式（HKCU Classes）与单实例路径转发（命名管道）。
+#[cfg(windows)]
+pub mod folder_handler;
+#[cfg(not(windows))]
+pub mod folder_handler {
+    use crate::ShellError;
+    use std::path::Path;
+    pub fn mode() -> &'static str {
+        "off"
+    }
+    pub fn set_mode(_mode: &str, _exe: &Path) -> Result<(), ShellError> {
+        Err(ShellError::Unsupported)
+    }
+    pub fn forward_open(_paths: &[String]) -> bool {
+        false
+    }
+    pub fn serve_open(_on_open: Box<dyn Fn(Vec<String>) + Send>) {}
+}
+
 /// 开机启动（HKCU Run）与单实例。
 #[cfg(windows)]
 pub mod autostart;

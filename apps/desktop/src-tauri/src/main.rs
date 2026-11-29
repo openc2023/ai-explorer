@@ -124,6 +124,8 @@ struct AppState {
     mft: Arc<MftState>,
     /// 当前注册的全局热键（丢弃即注销）与最近一次注册错误。
     hotkey: Mutex<(Option<shell::hotkey::HotkeyHandle>, Option<String>)>,
+    /// 待前端打开的外部路径（启动参数 + 其他实例转发）。
+    open_queue: Arc<Mutex<Vec<String>>>,
 }
 
 
@@ -1490,6 +1492,8 @@ struct SettingsDto {
     autostart: bool,
     /// 启动项存在但指向别处（程序被移动过）。
     autostart_stale: bool,
+    /// 文件夹打开方式：off / menu / default。
+    folder_mode: String,
 }
 
 fn settings_of(state: &AppState) -> Result<SettingsDto, String> {
@@ -1516,6 +1520,7 @@ fn settings_of(state: &AppState) -> Result<SettingsDto, String> {
         autostart: std::env::current_exe()
             .map(|e| shell::autostart::is_enabled_for(&e))
             .unwrap_or(false),
+        folder_mode: shell::folder_handler::mode().to_string(),
         autostart_stale: shell::autostart::registered().is_some()
             && !std::env::current_exe()
                 .map(|e| shell::autostart::is_enabled_for(&e))
@@ -1572,6 +1577,41 @@ fn settings_set_mft_live(state: State<'_, AppState>, on: bool) -> Result<Setting
 fn settings_set_autostart(state: State<'_, AppState>, on: bool) -> Result<SettingsDto, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     shell::autostart::set(on, &exe).map_err(|e| e.to_string())?;
+    settings_of(&state)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenRequest {
+    path: String,
+    is_dir: bool,
+}
+
+/// 取走待打开的外部路径（前端每 500ms 轮询一次，空队列几乎零开销）。
+#[tauri::command(async)]
+fn take_open_requests(state: State<'_, AppState>) -> Vec<OpenRequest> {
+    let list: Vec<String> = state
+        .open_queue
+        .lock()
+        .map(|mut q| std::mem::take(&mut *q))
+        .unwrap_or_default();
+    list.into_iter()
+        .map(|p| {
+            let p = p.trim_matches('"').to_string();
+            let is_dir = std::path::Path::new(&p).is_dir();
+            OpenRequest { path: p, is_dir }
+        })
+        .collect()
+}
+
+/// 文件夹打开方式：off / menu / default（只写 HKCU，可完全还原）。
+#[tauri::command(async)]
+fn settings_set_folder_mode(state: State<'_, AppState>, mode: String) -> Result<SettingsDto, String> {
+    if !matches!(mode.as_str(), "off" | "menu" | "default") {
+        return Err(format!("未知选项：{mode}"));
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    shell::folder_handler::set_mode(&mode, &exe).map_err(|e| e.to_string())?;
     settings_of(&state)
 }
 
@@ -2607,8 +2647,14 @@ fn main() {
     if let Some(code) = mft_dump_main() {
         std::process::exit(code);
     }
-    // 单实例：已在运行就唤出已有窗口并退出（开机自启 + 手动打开不会出现两个）。
+    // 命令行里的路径（“打开方式”、资源管理器右键、拖到 exe 上）。
+    let open_args: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|a| !a.starts_with("--"))
+        .collect();
+    // 单实例：已在运行就唤出已有窗口、把路径交给它，然后退出。
     if !shell::autostart::claim_single_instance("AI Explorer") {
+        shell::folder_handler::forward_open(&open_args);
         return;
     }
     // 开机自启以 --background 启动：只在后台待命（热键唤出），不弹窗口。
@@ -2662,9 +2708,11 @@ fn main() {
             drop_seq: std::sync::Arc::new(AtomicU64::new(1)),
             mft: Arc::new(MftState::new(watch_service.clone())),
             hotkey: Mutex::new((None, None)),
+            open_queue: Arc::new(Mutex::new(open_args.clone())),
             watched_dirs: std::sync::Arc::new(Mutex::new(Vec::new())),
         })
         .setup(move |app| {
+            use tauri::Manager;
             // 主窗口由代码创建（tauri.conf 里 create=false）：便携模式下 WebView2 数据目录
             // 必须显式指定，否则 Tauri 会写到 %LOCALAPPDATA%\<identifier>。
             {
@@ -2689,7 +2737,17 @@ fn main() {
                 {
                     builder = builder.drag_and_drop(false);
                 }
-                builder.build()?;
+                let main_window = builder.build()?;
+                // 其他实例转发来的路径：入队并唤出窗口，前端轮询取走。
+                let queue = app.state::<AppState>().open_queue.clone();
+                shell::folder_handler::serve_open(Box::new(move |paths| {
+                    if let Ok(mut q) = queue.lock() {
+                        q.extend(paths);
+                    }
+                    let _ = main_window.unminimize();
+                    let _ = main_window.show();
+                    let _ = main_window.set_focus();
+                }));
             }
             #[cfg(windows)]
             {
@@ -2779,6 +2837,8 @@ fn main() {
             settings_set_hotkey,
             settings_set_mft_live,
             settings_set_autostart,
+            settings_set_folder_mode,
+            take_open_requests,
             open_data_dir,
             mft_status,
             mft_build,
