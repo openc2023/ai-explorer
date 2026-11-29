@@ -30,3 +30,6 @@ data/
 cache/
 logs/
 *.log
+
+# tauri-build ßæà÷Úª
+apps/desktop/src-tauri/gen/
