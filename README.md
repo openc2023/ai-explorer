@@ -2,9 +2,13 @@
 
 轻量、防卡死、系统级集成、本地与远程统一管理的文件管理器。AI 是额外能力，不是运行前提。
 
-当前状态：**M1 进行中。** 已有可编译、可测试的第一版：统一文件系统抽象（分页、取消、能力声明）+ Tauri 外壳 + 双栏/标签/虚拟列表界面。GUI 窗口在本次开发环境里无法启动（环境限制，见 [`docs/DEV.md`](docs/DEV.md)），界面通过无头浏览器渲染验证。
+当前状态：**M1 进行中。** 已有可编译、可测试的第一版：统一文件系统抽象（分页、取消、能力声明）+ Tauri 外壳 + 列表/多列双视图、双栏、标签页、4 套主题、13 类文件类型徽标。GUI 窗口在本次开发环境里无法启动（环境限制，见 [`docs/DEV.md`](docs/DEV.md)），界面通过无头浏览器渲染验证。
 
 ![界面](mockups/theme-night.png)
+
+多列视图（Miller Columns，`Ctrl+M` 切换）：点击目录向下展开一列，每列独立虚拟滚动：
+
+![多列视图](mockups/view-miller.png)
 
 四套主题（夜航 / 暖石 / 纸白 / 北境）+ 13 类文件类型徽标，颜色全部走令牌：[`夜航`](mockups/theme-night.png) · [`纸白`](mockups/theme-paper.png) · [`北境`](mockups/theme-nord.png)，规则见 [`docs/THEMING.md`](docs/THEMING.md)。
 

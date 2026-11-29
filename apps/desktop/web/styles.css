@@ -644,6 +644,61 @@ body {
   font-size: 12.5px;
 }
 
+/* ---------- 多列视图（Miller Columns） ---------- */
+
+.pane.miller-pane {
+  grid-template-rows: auto 1fr;
+}
+
+.panes.split .pane.focused .pane-head {
+  box-shadow: inset 0 -2px 0 var(--accent-line);
+}
+
+.miller {
+  display: flex;
+  overflow-x: auto;
+  overflow-y: hidden;
+  min-height: 0;
+  min-width: 0;
+  background: var(--bg);
+}
+
+.mcol {
+  flex: 0 0 268px;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  min-height: 0;
+  border-right: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.mcol:last-child {
+  border-right: 0;
+}
+
+.mcol-head {
+  padding: 4px 10px;
+  font: 11px var(--mono);
+  color: var(--fg-dim);
+  background: var(--panel);
+  border-bottom: 1px solid var(--line-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mcol .row {
+  grid-template-columns: 22px 1fr 64px;
+}
+
+.mcol .row .mtime {
+  display: none;
+}
+
+.mcol .empty {
+  padding: 16px 10px;
+}
+
 .pane-foot {
   display: flex;
   align-items: center;

@@ -215,6 +215,7 @@
   ];
 
   const THEME_KEY = "ae.theme";
+  const VIEW_KEY = "ae.view";
 
   function currentTheme() {
     return document.documentElement.dataset.theme || "night";
@@ -330,6 +331,7 @@
     places: [],
     tabs: [],
     tabIndex: 0,
+    view: "list",
   };
 
   function currentTab() {
@@ -367,6 +369,9 @@
         rowsEl: null,
         spacerEl: null,
         footEl: null,
+        views: new Set(),
+        primaryListEl: null,
+        autoSelect: false,
       };
       panes.set(path, p);
     }
@@ -477,21 +482,30 @@
     root.querySelector('[data-act="up"]').addEventListener("click", () => navigate(parentOf(p.path)));
     root.querySelector('[data-act="reload"]').addEventListener("click", () => reloadPane(p));
     root.querySelector('[data-act="newfolder"]').addEventListener("click", () => newFolder(p));
+    root.querySelector(".pane-actions").appendChild(makeViewButton());
 
     const list = root.querySelector(".list");
     const rows = root.querySelector(".rows");
     const spacer = root.querySelector(".spacer");
     const foot = root.querySelector(".pane-foot");
 
+    const els = { listEl: list, rowsEl: rows, spacerEl: spacer };
     p.el = root;
     p.listEl = list;
     p.rowsEl = rows;
     p.spacerEl = spacer;
     p.footEl = foot;
+    p.viewEls = els;
+    p.primaryListEl = list;
+    p.views.clear();
+    p.views.add(() => {
+      renderRowsIn(p, els);
+      renderFootIn(p, foot);
+    });
 
     list.addEventListener("scroll", () => {
       p.scrollTop = list.scrollTop;
-      renderRows(p);
+      renderRowsIn(p, els);
     });
 
     list.addEventListener("click", (e) => {
@@ -517,8 +531,12 @@
     if (tab.active === side) return;
     if (side === "right" && !tab.right) return;
     tab.active = side;
-    renderPanes();
+    // 只切类名，不重建 DOM——否则 mousedown 之后的重建会把随后的 click 目标丢掉。
+    for (const el of document.querySelectorAll(".pane")) {
+      el.classList.toggle("focused", el.dataset.side === side);
+    }
     renderSidebar();
+    renderStatus();
   }
 
   function renderPanes() {
@@ -530,13 +548,175 @@
     const sides = tab.right ? ["left", "right"] : ["left"];
     for (const side of sides) {
       const path = side === "right" ? tab.right : tab.left;
-      const { root, p } = buildPane(path, side);
+      const { root, p } = state.view === "miller" ? buildMiller(side) : buildPane(path, side);
       container.appendChild(root);
-      p.listEl.scrollTop = p.scrollTop;
+      if (p.primaryListEl) p.primaryListEl.scrollTop = p.scrollTop;
       if (!p.entries.length && !p.pumping && !p.done && !p.error) pump(p);
-      renderRows(p);
-      renderFoot(p);
+      notify(p);
     }
+  }
+
+  // ---------------- 多列（Miller Columns） ----------------
+
+  function makeViewButton() {
+    const b = document.createElement("button");
+    b.className = "btn";
+    b.textContent = state.view === "miller" ? "≣" : "▥";
+    b.title = state.view === "miller" ? "切换到列表视图 (Ctrl+M)" : "切换到多列视图 (Ctrl+M)";
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleView();
+    });
+    return b;
+  }
+
+  function toggleView() {
+    state.view = state.view === "miller" ? "list" : "miller";
+    try {
+      localStorage.setItem(VIEW_KEY, state.view);
+    } catch {
+      /* 隐私模式忽略 */
+    }
+    renderAll();
+  }
+
+  /** 从盘符到当前目录的祖先链，Miller 的每一列就是其中一项。 */
+  function millerChain(path) {
+    const parts = path.replace(/\//g, "\\").split("\\").filter(Boolean);
+    if (!parts.length) return ["\\"];
+    const chain = [`${parts[0]}\\`];
+    let acc = chain[0];
+    for (let i = 1; i < parts.length; i += 1) {
+      acc = `${acc.replace(/\\$/, "")}\\${parts[i]}`;
+      chain.push(acc);
+    }
+    return chain;
+  }
+
+  function buildMillerHead(path, side, p) {
+    const head = document.createElement("div");
+    head.className = "pane-head";
+
+    const crumbs = document.createElement("div");
+    crumbs.className = "crumbs";
+    for (const [i, c] of crumbsFor(path).entries()) {
+      if (i > 0) {
+        const sep = document.createElement("span");
+        sep.className = "sep";
+        sep.textContent = "›";
+        crumbs.appendChild(sep);
+      }
+      const b = document.createElement("button");
+      b.className = "crumb";
+      b.textContent = c.label;
+      b.title = c.path;
+      b.addEventListener("click", () => navigate(c.path));
+      crumbs.appendChild(b);
+    }
+    head.appendChild(crumbs);
+
+    const actions = document.createElement("div");
+    actions.className = "pane-actions";
+    const mk = (label, title, fn) => {
+      const b = document.createElement("button");
+      b.className = "btn";
+      b.textContent = label;
+      b.title = title;
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        fn();
+      });
+      return b;
+    };
+    actions.append(
+      mk("↑", "上一级 (Backspace)", () => navigate(parentOf(path))),
+      mk("⟳", "刷新 (F5)", () => reloadPane(p)),
+      mk("＋", "新建文件夹 (F7)", () => newFolder(p)),
+      makeViewButton()
+    );
+    head.appendChild(actions);
+    return head;
+  }
+
+  function buildColumn(path, side) {
+    const p = getPane(path);
+    const col = document.createElement("div");
+    col.className = "mcol";
+    col.dataset.path = path;
+
+    const head = document.createElement("div");
+    head.className = "mcol-head";
+    const label = path.replace(/\\$/, "").split("\\").pop() || path;
+    head.textContent = label;
+    head.title = path;
+    col.appendChild(head);
+
+    const list = document.createElement("div");
+    list.className = "list";
+    const spacer = document.createElement("div");
+    spacer.className = "spacer";
+    const rows = document.createElement("div");
+    rows.className = "rows";
+    spacer.appendChild(rows);
+    list.appendChild(spacer);
+    col.appendChild(list);
+
+    const els = { listEl: list, rowsEl: rows, spacerEl: spacer };
+    p.primaryListEl = list;
+    p.views.clear();
+    p.views.add(() => renderRowsIn(p, els));
+
+    list.scrollTop = p.scrollTop;
+    list.addEventListener("scroll", () => {
+      p.scrollTop = list.scrollTop;
+      renderRowsIn(p, els);
+    });
+
+    list.addEventListener("click", (e) => {
+      const row = e.target.closest(".row");
+      if (!row) return;
+      const idx = Number(row.dataset.index);
+      const entry = p.entries[idx];
+      p.selected = idx;
+      focusPane(side);
+      if (entry && entry.kind === "dir") {
+        navigate(joinPath(path, entry.name));
+      } else {
+        notify(p);
+        ensureVisible(p);
+      }
+    });
+
+    renderRowsIn(p, els);
+    if (!p.entries.length && !p.pumping && !p.done && !p.error) pump(p);
+    return col;
+  }
+
+  function buildMiller(side) {
+    const tab = currentTab();
+    const path = side === "right" ? tab.right : tab.left;
+    const p = getPane(path);
+
+    const root = document.createElement("section");
+    root.className = "pane miller-pane";
+    root.dataset.side = side;
+    root.classList.toggle("focused", tab.active === side || !tab.right);
+
+    root.appendChild(buildMillerHead(path, side, p));
+
+    const scroller = document.createElement("div");
+    scroller.className = "miller";
+    for (const colPath of millerChain(path)) {
+      scroller.appendChild(buildColumn(colPath, side));
+    }
+    root.appendChild(scroller);
+    root.addEventListener("mousedown", () => focusPane(side));
+
+    requestAnimationFrame(() => {
+      scroller.scrollLeft = scroller.scrollWidth;
+    });
+
+    return { root, p };
   }
 
   function updateColhead(p, root) {
@@ -550,26 +730,38 @@
   }
 
   function renderRows(p) {
-    if (!p.listEl) return;
+    if (p.viewEls) renderRowsIn(p, p.viewEls);
+  }
+
+  /** 把某个目录的数据渲染进指定的一组元素（列表视图 / 多列视图的某一列共用）。 */
+  function renderRowsIn(p, els) {
+    const { listEl, rowsEl, spacerEl } = els;
+    if (!listEl) return;
     const total = p.entries.length;
-    p.spacerEl.style.height = `${total * ROW_H}px`;
+    spacerEl.style.height = `${total * ROW_H}px`;
 
     if (total === 0) {
-      p.rowsEl.style.transform = "translateY(0)";
+      rowsEl.style.transform = "translateY(0)";
       const msg = p.error ? "" : p.pumping ? "读取中…" : "空文件夹";
-      p.rowsEl.innerHTML = msg ? `<div class="empty">${msg}</div>` : "";
+      rowsEl.innerHTML = msg ? `<div class="empty">${msg}</div>` : "";
       return;
     }
 
-    const viewH = p.listEl.clientHeight || 400;
-    const start = Math.max(0, Math.floor(p.listEl.scrollTop / ROW_H) - 4);
+    const viewH = listEl.clientHeight || 400;
+    const start = Math.max(0, Math.floor(listEl.scrollTop / ROW_H) - 4);
     const end = Math.min(total, start + Math.ceil(viewH / ROW_H) + 8);
 
-    p.rowsEl.style.transform = `translateY(${start * ROW_H}px)`;
-    p.rowsEl.innerHTML = "";
+    rowsEl.style.transform = `translateY(${start * ROW_H}px)`;
+    rowsEl.innerHTML = "";
     const frag = document.createDocumentFragment();
     for (let i = start; i < end; i += 1) frag.appendChild(makeRow(p, p.entries[i], i));
-    p.rowsEl.appendChild(frag);
+    rowsEl.appendChild(frag);
+  }
+
+  /** 数据变化后通知所有已注册的视图刷新。 */
+  function notify(p) {
+    for (const view of p.views) view();
+    renderStatus();
   }
 
   function makeRow(p, entry, index) {
@@ -600,17 +792,23 @@
   }
 
   function renderFoot(p) {
-    if (!p.footEl) return;
+    if (p.footEl) renderFootIn(p, p.footEl);
+  }
+
+  function renderFootIn(p, footEl) {
+    if (!footEl) return;
     let html = "";
     if (p.error) {
       html = `<span class="err">${escapeHtml(p.error)}</span><button class="retry">重试</button>`;
     } else if (p.pumping) {
       html = `读取中… ${p.entries.length}/${p.total ?? "?"}`;
+    } else if (!p.done && p.entries.length === 0) {
+      html = "空目录";
     } else if (!p.done) {
       html = `已载入 ${p.entries.length}${p.total != null ? ` / ${p.total}` : ""} · 滚动继续加载`;
     }
-    p.footEl.innerHTML = html;
-    const retry = p.footEl.querySelector(".retry");
+    footEl.innerHTML = html;
+    const retry = footEl.querySelector(".retry");
     if (retry) retry.addEventListener("click", () => reloadPane(p));
   }
 
@@ -642,7 +840,7 @@
   async function pump(p) {
     if (p.pumping) return;
     p.pumping = true;
-    renderFoot(p);
+    notify(p);
     while (!p.done && p.entries.length < MAX_AUTO) {
       try {
         const page = await apiList(p.path, {
@@ -659,14 +857,16 @@
         p.error = String(err && err.message ? err.message : err);
         break;
       }
-      renderRows(p);
-      renderFoot(p);
+      notify(p);
       if (p.entries.length >= MAX_AUTO) break;
     }
     p.pumping = false;
-    renderRows(p);
-    renderFoot(p);
-    renderStatus();
+    // 多列视图里进入新目录时，自动选中第一项（与资源管理器一致）
+    if (p.autoSelect && p.selected < 0 && p.entries.length) {
+      p.selected = 0;
+      p.autoSelect = false;
+    }
+    notify(p);
   }
 
   function reloadPane(p) {
@@ -683,17 +883,17 @@
 
   function selectIndex(p, index) {
     p.selected = index;
-    renderRows(p);
+    notify(p);
     ensureVisible(p);
-    renderStatus();
   }
 
   function ensureVisible(p) {
-    if (!p.listEl || p.selected < 0) return;
+    const list = p.primaryListEl;
+    if (!list || p.selected < 0) return;
     const top = p.selected * ROW_H;
-    if (top < p.listEl.scrollTop) p.listEl.scrollTop = top;
-    else if (top + ROW_H > p.listEl.scrollTop + p.listEl.clientHeight) {
-      p.listEl.scrollTop = top + ROW_H - p.listEl.clientHeight;
+    if (top < list.scrollTop) list.scrollTop = top;
+    else if (top + ROW_H > list.scrollTop + list.clientHeight) {
+      list.scrollTop = top + ROW_H - list.clientHeight;
     }
   }
 
@@ -706,7 +906,12 @@
 
   function navigate(path) {
     if (!path) return;
+    const changed = path !== activePath();
     setActivePath(path);
+    if (state.view === "miller" && changed) {
+      const target = getPane(path);
+      if (target.selected < 0) target.autoSelect = true;
+    }
     renderAll();
   }
 
@@ -779,6 +984,11 @@
     if (e.ctrlKey && e.key.toLowerCase() === "t") {
       e.preventDefault();
       newTab(activePath());
+      return;
+    }
+    if (e.ctrlKey && e.key.toLowerCase() === "m") {
+      e.preventDefault();
+      toggleView();
       return;
     }
     if (e.ctrlKey && e.key.toLowerCase() === "w") {
@@ -862,7 +1072,9 @@
     }
 
     const home = (state.places.find((x) => x.kind === "home") || state.places[0] || {}).path || "C:\\";
-    state.tabs = [{ id: crypto.randomUUID(), left: home, right: null, active: "left" }];
+    const hashPath = /(?:^|&)path=([^&]+)/.exec(hash);
+    const initial = hashPath ? decodeURIComponent(hashPath[1]) : home;
+    state.tabs = [{ id: crypto.randomUUID(), left: initial, right: null, active: "left" }];
     state.tabIndex = 0;
 
     // 主题优先，避免首帧闪烁
@@ -875,6 +1087,15 @@
       /* 隐私模式忽略 */
     }
     applyTheme(hashTheme ? hashTheme[1] : savedTheme || "night");
+
+    let savedView = null;
+    try {
+      savedView = localStorage.getItem(VIEW_KEY);
+    } catch {
+      /* 隐私模式忽略 */
+    }
+    state.view = savedView === "miller" ? "miller" : "list";
+    if (hash.split("&").includes("miller")) state.view = "miller";
 
     const envEl = $("#env");
     if (envEl) envEl.textContent = isDesktop ? home : "浏览器预览（假数据）";
