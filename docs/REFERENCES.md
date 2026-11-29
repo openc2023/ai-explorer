@@ -14,6 +14,27 @@
 | [sha2](https://github.com/RustCrypto/hashes) | MIT / Apache-2.0 | 传输完整性校验的 SHA-256 实现 | **已在用**（crates/transfer），保留双许可证声明 |
 | [Double Commander](https://github.com/doublecmd/doublecmd) | **GPL-2.0** | 链接/摘代码会把整个项目拖进 GPL | **只读设计**：插件 ABI 思路、操作队列，不复制代码 |
 
+## 2026-11-29 参考项目核查（源码在 `ref/`，不入库）
+
+逐个 `git clone --depth 1` 后核对 LICENSE 文件与 Cargo.toml 的 license 字段。
+
+| 项目 | 核查提交 | 许可证 | 看了什么 | 结论 / 实际采用 |
+|---|---|---|---|---|
+| [tyler-builds/fx](https://github.com/tyler-builds/fx) | 502e0a5 | MIT OR Apache-2.0 | `fx-platform/src/shell.rs` 右键菜单、缩略图 | 与 Keel 实现同源思路；右键菜单采用 Keel 版（更完整的子菜单与过滤） |
+| [MTTamurex/MTT-File-Manager-RUST](https://github.com/MTTamurex/MTT-File-Manager-RUST) | 0c2e981 | Apache-2.0（以 THIRD_PARTY_NOTICES 为准） | `shell_menu_worker`、提权搜索服务 | **借思路**：右键菜单放隔离工作单元、搜索由提权进程负责；我们用“一次性提权子进程”而非常驻服务，更轻 |
+| [arghya2801/kestrel-explorer](https://github.com/arghya2801/kestrel-explorer) | 6bcec9f | **无许可证文件** | `shellmenu.rs`、防卡死与后台任务设计 | **只读设计，不复制代码**：外壳扩展隔离 → 我们的子进程 + C++ 护栏 |
+| [Runitupshawty/keel](https://github.com/Runitupshawty/keel) | 83d4b92 | MIT OR Apache-2.0 | `keel-vfs/src/shell/context_menu.rs` | **移植**到 `crates/shell/src/ctxmenu.rs`（按 MIT，见 NOTICE），改为宿主无关 + 子进程隔离 |
+| [CodingDiego/rexplorer](https://github.com/CodingDiego/rexplorer) | 9771736 | MIT | `core/src/menu.rs` | 参考，未采用代码 |
+| [sxyazi/yazi](https://github.com/sxyazi/yazi) | af68506 | MIT | 调度/VFS/插件 | 见 RESEARCH-yazi.md，只借设计 |
+| [wangfu91/usn-journal-rs](https://github.com/wangfu91/usn-journal-rs) | 27987c6 / crate 0.5 | MIT | MFT 枚举、USN 读取、提权检测 | **直接依赖**（`crates/mft`），与本项目同用 windows 0.62，不增加重复依赖 |
+| [notify-rs/notify](https://github.com/notify-rs/notify) | ba202f0 | CC0-1.0 | 监视 | **已是依赖**（`crates/watch`） |
+| [QL-Win/QuickLook](https://github.com/QL-Win/QuickLook) | 48f37a3 | **GPL-3.0** | 空格预览交互 | **只借交互**（空格开/关、方向键切换），不读进编译单元，不链接 |
+| [microsoft/PowerToys](https://github.com/microsoft/PowerToys) | abe9f4e | MIT | Run 的评分、全局热键、PowerRename | 借设计：全局热键用 `RegisterHotKey`（不装键盘钩子），批量重命名早已自研 |
+
+**刻意不引入**：Keel/fx 的 anyhow、winit 依赖；MTT 的常驻服务；任何项目的整套依赖树。
+新增依赖只有 `usn-journal-rs`（其依赖 bitflags/log/lru/thiserror 均很小）。
+`cc` 原本就在依赖树中，只用于编译 30 行的 `native/guard.cpp`。
+
 ## 具体做法
 
 1. **Yazi**：已按 ADR-0003 独立实现调度与缓存；不引入任何 `yazi-*` 依赖。

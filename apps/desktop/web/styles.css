@@ -482,6 +482,11 @@ body {
   z-index: 2;
 }
 
+/* 通用隐藏：任何浮层加 .hidden 都必须真正消失（之前搜索面板/右键菜单缺规则，空壳残留在屏幕上） */
+.hidden {
+  display: none !important;
+}
+
 .path-input.hidden {
   display: none;
 }
@@ -1649,4 +1654,131 @@ button:focus-visible,
   min-height: 16px;
   font: 11px var(--sans);
   white-space: pre-wrap;
+}
+
+/* ---------- 命令面板 ---------- */
+
+.palette {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 12vh;
+  background: color-mix(in srgb, var(--bg) 45%, transparent);
+}
+
+.palette-card {
+  width: min(640px, 92vw);
+  max-height: 62vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: var(--overlay-shadow);
+  overflow: hidden;
+}
+
+.palette-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.palette-prompt {
+  font: 600 13px var(--mono);
+  color: var(--accent);
+}
+
+.palette-head input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--fg);
+  font: 14px var(--mono);
+}
+
+.palette-keys {
+  font: 10px var(--mono);
+  color: var(--fg-faint);
+}
+
+.palette-list {
+  overflow: auto;
+  padding: 4px;
+}
+
+.palette-row {
+  display: grid;
+  grid-template-columns: 40px 1fr auto;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  cursor: default;
+}
+
+.palette-row.cursor {
+  background: var(--sel-bg);
+}
+
+.palette-row.cursor .palette-label {
+  color: var(--sel-fg);
+}
+
+.palette-tag {
+  font: 10px var(--mono);
+  color: var(--fg-faint);
+  text-align: center;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 1px 0;
+}
+
+.palette-tag.k-cmd {
+  color: var(--accent);
+  border-color: var(--accent-line);
+}
+
+.palette-tag.k-fav {
+  color: var(--t-config);
+}
+
+.palette-tag.k-path {
+  color: var(--t-code);
+}
+
+.palette-label {
+  color: var(--fg);
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.palette-hint {
+  font: 11px var(--mono);
+  color: var(--fg-faint);
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 路径类提示从左侧省略，保留末段文件夹名 */
+.palette-row:not(:has(.k-cmd)) .palette-hint {
+  direction: rtl;
+  text-align: left;
+}
+
+.palette-empty {
+  padding: 14px;
+  color: var(--fg-faint);
+  font: 12px var(--mono);
 }

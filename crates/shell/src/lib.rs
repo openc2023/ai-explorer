@@ -92,6 +92,16 @@ pub mod drag {
 /// 系统右键菜单 / 属性对话框（移植自 Keel，见 ctxmenu.rs 文件头）。
 #[cfg(windows)]
 pub mod ctxmenu;
+/// 全局热键（RegisterHotKey，无钩子）。
+#[cfg(windows)]
+pub mod hotkey;
+#[cfg(not(windows))]
+pub mod hotkey {
+    use crate::ShellError;
+    pub fn register(_spec: &str, _on_press: Box<dyn Fn() + Send>) -> Result<(), ShellError> {
+        Err(ShellError::Unsupported)
+    }
+}
 #[cfg(not(windows))]
 pub mod ctxmenu {
     use crate::ShellError;

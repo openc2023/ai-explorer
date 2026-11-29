@@ -2813,7 +2813,10 @@
       ["Ctrl+T / Ctrl+W", "新建 / 关闭标签页"],
       ["Ctrl+\\ / Tab", "双栏 / 切换焦点"],
       ["Ctrl+M", "列表 / 多列视图"],
+      ["Ctrl+K / Ctrl+Shift+P", "命令面板：命令、收藏、最近、路径"],
+      ["Ctrl+Alt+E", "全局唤出窗口（任意程序中）"],
       ["Ctrl+Shift+F", "全盘秒搜（MFT 索引）"],
+      ["Shift+右键", "系统右键菜单（含第三方扩展）"],
       ["Ctrl+F", "搜索当前目录"],
       ["Ctrl+L", "编辑地址栏"],
       ["Ctrl+H", "显示 / 隐藏文件"],
@@ -3293,6 +3296,176 @@
     rows[searchState.cursor].scrollIntoView({ block: "nearest" });
   }
 
+  // ---------------- 命令面板（Ctrl+K / Ctrl+Shift+P） ----------------
+  // 一个输入框跑遍：命令、收藏、最近、位置、直接输入路径。纯前端，无后端开销。
+
+  function toggleHidden() {
+    state.showHidden = !state.showHidden;
+    try {
+      localStorage.setItem("ae.hidden", state.showHidden ? "1" : "0");
+    } catch {
+      /* 隐私模式忽略 */
+    }
+    for (const pane of panes.values()) {
+      pane.entries = [];
+      pane.total = null;
+      pane.cursor = null;
+      pane.done = false;
+      pane.pumping = false;
+      pane.selected = -1;
+      pane.selection = new Set();
+      pane.anchor = -1;
+      pane.error = null;
+    }
+    renderAll();
+    flash(state.showHidden ? "显示隐藏文件" : "不显示隐藏文件");
+  }
+
+  function paletteCommands() {
+    const p = getPane(activePath());
+    const cmd = (label, hint, run) => ({ kind: "cmd", label, hint, run });
+    const list = [
+      cmd("全盘搜索", "Ctrl+Shift+F", () => openSearch(activePath(), "all")),
+      cmd("在此目录搜索", "Ctrl+F", () => openSearch(activePath(), "dir")),
+      cmd("新建文件夹", "Ctrl+Shift+N", () => newFolder(p)),
+      cmd("新标签页", "Ctrl+T", () => newTab(activePath())),
+      cmd("关闭标签页", "Ctrl+W", () => closeTab(state.tabIndex)),
+      cmd("切换双栏", "Ctrl+\\", () => toggleSplit()),
+      cmd("切换视图（列表 / 多列）", "Ctrl+M", () => toggleView()),
+      cmd("显示 / 隐藏隐藏文件", "Ctrl+H", () => toggleHidden()),
+      cmd("刷新", "F5", () => reloadPane(p)),
+      cmd("编辑地址栏", "Ctrl+L", () => p.openPathEditor && p.openPathEditor()),
+      cmd("收藏当前文件夹", "Ctrl+D", () => toggleFavorite(activePath(), baseName(activePath()), "dir")),
+      cmd("复制当前路径", "", () => copyText(activePath())),
+      cmd("在资源管理器中打开当前文件夹", "", () => apiReveal(activePath()).catch(() => {})),
+      cmd("撤销", "Ctrl+Z", () => undoLast()),
+      cmd("快速预览", "Space", () => togglePreview()),
+      cmd("系统右键菜单（选中项）", "Shift+右键", () => openSystemMenu(p, true)),
+      cmd("属性（选中项）", "Alt+Enter", () => showProperties(p)),
+      cmd("建立 / 重建全盘索引", "UAC", () => {
+        openSearch(activePath(), "all");
+        buildMft();
+      }),
+      cmd("设置", "Ctrl+,", () => openSettings()),
+      cmd("快捷键帮助", "F1", () => showShortcuts()),
+    ];
+    THEMES.forEach((t, i) => list.push(cmd(`主题：${t.name || t.id}`, `Ctrl+Shift+${i + 1}`, () => applyTheme(t.id))));
+    return list;
+  }
+
+  function paletteItems() {
+    const seen = new Set();
+    const items = [];
+    const add = (kind, label, path) => {
+      const key = (path || "").toLowerCase();
+      if (!path || seen.has(key)) return;
+      seen.add(key);
+      items.push({ kind, label, hint: path, run: () => navigate(path) });
+    };
+    for (const f of state.prefs.favorites || []) add("fav", f.name || baseName(f.path), f.path);
+    for (const h of state.prefs.history || []) add("recent", baseName(h.path || h) || h.path || h, h.path || h);
+    for (const pl of state.places || []) add("place", pl.name || pl.path, pl.path);
+    return paletteCommands().concat(items);
+  }
+
+  // 子序列模糊匹配：连续命中、词首命中加分；不匹配返回 -1。
+  function fuzzyScore(text, query) {
+    const t = text.toLowerCase();
+    const q = query.toLowerCase();
+    if (!q) return 0;
+    const direct = t.indexOf(q);
+    if (direct >= 0) return 1000 - direct * 2 - t.length * 0.1;
+    let ti = 0;
+    let score = 0;
+    let run = 0;
+    for (const ch of q) {
+      const at = t.indexOf(ch, ti);
+      if (at < 0) return -1;
+      run = at === ti ? run + 1 : 0;
+      score += 10 + run * 5 - (at - ti);
+      if (at === 0 || " \\/._-（".includes(t[at - 1])) score += 8;
+      ti = at + 1;
+    }
+    return score;
+  }
+
+  const paletteState = { items: [], shown: [], cursor: 0 };
+  const KIND_TAG = { cmd: "命令", fav: "收藏", recent: "最近", place: "位置", path: "路径" };
+
+  function openPalette() {
+    const layer = $("#palette");
+    if (!layer) return;
+    closeContextMenu();
+    paletteState.items = paletteItems();
+    layer.classList.remove("hidden");
+    const input = $("#palette-input");
+    input.value = "";
+    renderPalette("");
+    input.focus();
+  }
+
+  function closePalette() {
+    const layer = $("#palette");
+    if (layer) layer.classList.add("hidden");
+  }
+
+  function renderPalette(query) {
+    const q = query.trim();
+    let shown;
+    if (/^([a-zA-Z]:[\\/]|\\\\)/.test(q)) {
+      shown = [{ kind: "path", label: `前往 ${q}`, hint: "Enter", run: () => navigate(q) }];
+    } else {
+      shown = paletteState.items
+        .map((it) => ({ it, s: Math.max(fuzzyScore(it.label, q), fuzzyScore(it.hint || "", q) - 40) }))
+        .filter((x) => x.s >= 0)
+        .sort((a, b) => b.s - a.s)
+        .slice(0, 60)
+        .map((x) => x.it);
+    }
+    paletteState.shown = shown;
+    paletteState.cursor = 0;
+    const box = $("#palette-list");
+    box.innerHTML = "";
+    if (!shown.length) {
+      const empty = document.createElement("div");
+      empty.className = "palette-empty";
+      empty.textContent = "没有匹配项 · 输入完整路径（如 D:\\work）可直接前往";
+      box.appendChild(empty);
+      return;
+    }
+    shown.forEach((it, i) => {
+      const row = document.createElement("div");
+      row.className = "palette-row" + (i === 0 ? " cursor" : "");
+      const tag = document.createElement("span");
+      tag.className = `palette-tag k-${it.kind}`;
+      tag.textContent = KIND_TAG[it.kind] || "";
+      const label = document.createElement("span");
+      label.className = "palette-label";
+      label.textContent = it.label;
+      const hint = document.createElement("span");
+      hint.className = "palette-hint";
+      hint.textContent = it.hint || "";
+      row.append(tag, label, hint);
+      row.addEventListener("mousemove", () => movePalette(i - paletteState.cursor));
+      row.addEventListener("click", () => runPalette(i));
+      box.appendChild(row);
+    });
+  }
+
+  function movePalette(delta) {
+    const rows = document.querySelectorAll("#palette-list .palette-row");
+    if (!rows.length) return;
+    paletteState.cursor = Math.max(0, Math.min(rows.length - 1, paletteState.cursor + delta));
+    rows.forEach((r, i) => r.classList.toggle("cursor", i === paletteState.cursor));
+    rows[paletteState.cursor].scrollIntoView({ block: "nearest" });
+  }
+
+  function runPalette(i) {
+    const it = paletteState.shown[i];
+    closePalette();
+    if (it) setTimeout(() => it.run(), 0);
+  }
+
   // ---------------- 键盘 ----------------
 
   function moveSelection(delta, extend = false) {
@@ -3355,25 +3528,12 @@
     }
     if (e.ctrlKey && e.key.toLowerCase() === "h") {
       e.preventDefault();
-      state.showHidden = !state.showHidden;
-      try {
-        localStorage.setItem("ae.hidden", state.showHidden ? "1" : "0");
-      } catch {
-        /* 隐私模式忽略 */
-      }
-      // 让所有已缓存目录失效，可见面板重新加载时会按新规则过滤。
-      for (const pane of panes.values()) {
-        pane.entries = [];
-        pane.total = null;
-        pane.cursor = null;
-        pane.done = false;
-        pane.pumping = false;
-        pane.selected = -1;
-        pane.selection = new Set();
-        pane.anchor = -1;
-        pane.error = null;
-      }
-      renderAll();
+      toggleHidden();
+      return;
+    }
+    if (e.ctrlKey && (e.key.toLowerCase() === "k" || (e.shiftKey && e.key.toLowerCase() === "p"))) {
+      e.preventDefault();
+      openPalette();
       return;
     }
     if (e.ctrlKey && e.shiftKey && /^[1-4]$/.test(e.key)) {
@@ -3656,6 +3816,28 @@
           e.preventDefault();
           closeSearch();
         }
+      });
+    }
+    const paletteInput = $("#palette-input");
+    if (paletteInput) {
+      paletteInput.addEventListener("input", () => renderPalette(paletteInput.value));
+      paletteInput.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          movePalette(e.key === "ArrowDown" ? 1 : -1);
+        } else if (e.key === "Enter") {
+          e.preventDefault();
+          runPalette(paletteState.cursor);
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          closePalette();
+        }
+      });
+    }
+    const paletteLayer = $("#palette");
+    if (paletteLayer) {
+      paletteLayer.addEventListener("mousedown", (e) => {
+        if (e.target === paletteLayer) closePalette();
       });
     }
     for (const b of document.querySelectorAll("[data-search-mode]")) {

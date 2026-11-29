@@ -66,6 +66,11 @@
 | **插件宿主 MVP**（`crates/plugin`）：发现、清单校验、api_version、独立进程、权限（作用域 + 宿主代读）、超时杀进程、崩溃隔离、启用禁用持久化、`contributes.previews` 专业格式预览扩展 | ✅ 11 个真实子进程测试 |
 | 插件已接 Tauri：`plugins_list` / `plugin_invoke` / `plugin_set_enabled` | ✅ 编译通过；GUI 插件面板未做 |
 | 外观可配置：字体（等宽/无衬线）、字号、行高、图标尺寸、侧栏宽度、主题、视图 | ✅ 设置面板（Ctrl+,）持久化；GUI 未实机验证 |
+| **系统右键菜单**（移植 Keel，MIT）：资源管理器同款菜单含第三方扩展、发送到/打开方式子菜单；**子进程隔离**（`--shell-menu`）+ `guard.cpp` 异常护栏；Shift+右键直达；属性改用系统对话框 | ✅ 3 测试（含本机真实菜单构建）；子进程分流 58ms 实测；弹出与执行需桌面实机验证 |
+| **防卡死**：37 个同步命令改 `command(async)` 移出主线程；ShellExecute 独立 STA 线程限时 3 秒 | ✅ 编译通过；需桌面实机感受 |
+| **全盘秒搜**（`crates/mft`，usn-journal-rs MIT）：MFT 枚举 → 紧凑索引（父下标 + 名称缓冲），一次性 UAC 提权子进程导出，主程序普通权限；多关键词/通配符；Ctrl+Shift+F | ✅ 4 测试 + 1 个需管理员的真实卷测试（ignored）；UAC 流程需桌面实机验证；**无 USN 增量**，需手动重建 |
+| **全局热键** Ctrl+Alt+E 唤出（`RegisterHotKey`，无键盘钩子；`AIE_HOTKEY` 可改/关） | ✅ 解析测试；实机待验证 |
+| **命令面板** Ctrl+K / Ctrl+Shift+P：命令、收藏、最近、位置、直接输入路径，模糊匹配 | ✅ 浏览器预览实测（过滤、方向键、回车执行） |
 | 崩溃恢复（journal） | ⬜ |
 | **统一任务调度**（`crates/task`）：资源类隔离池、交互优先、按类队列上限、worker 空闲超时回收与 submit 补建、全局并发预算、排队取消、进度通道、超时不强杀（遗弃记账）、饱和快速失败 | ✅ 12 测试；`LocalIo`/`RemoteIo`/`Preview`/`Index` 池均已接入命令 |
 | **路径分类与池隔离**（`crates/platform`）：UNC / `\\?\UNC` / `DRIVE_REMOTE`（映射网络盘）/ `DRIVE_REMOVABLE`（U 盘）→ `RemoteIo`，固定盘/光驱/设备路径/相对路径 → `LocalIo` | ✅ 9 测试（platform 8 + 桌面 1）；`list_dir` 已按类提交，真实网络盘与慢速 U 盘需桌面环境实测 |

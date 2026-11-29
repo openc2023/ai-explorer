@@ -2326,6 +2326,20 @@ fn main() {
                 let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
                 eprintln!("setup: hwnd={hwnd}");
 
+                // 全局热键唤出窗口（默认 Ctrl+Alt+E，环境变量 AIE_HOTKEY 可改，设为 off 关闭）。
+                let spec = std::env::var("AIE_HOTKEY").unwrap_or_else(|_| "Ctrl+Alt+E".into());
+                if !spec.eq_ignore_ascii_case("off") {
+                    let w = window.clone();
+                    let summon = Box::new(move || {
+                        let _ = w.unminimize();
+                        let _ = w.show();
+                        let _ = w.set_focus();
+                    });
+                    if let Err(e) = shell::hotkey::register(&spec, summon) {
+                        eprintln!("全局热键不可用：{e}");
+                    }
+                }
+
                 let state = app.state::<AppState>();
                 let engine = state.engine.clone();
                 let transfers = state.transfers.clone();
