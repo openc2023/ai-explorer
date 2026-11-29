@@ -5,6 +5,21 @@
 (() => {
   "use strict";
 
+  function showFatal(message) {
+    const el = document.getElementById("toast");
+    if (el) {
+      el.textContent = `启动失败：${message}`;
+      el.classList.remove("hidden");
+    }
+    console.error(message);
+  }
+
+  window.addEventListener("error", (e) => showFatal(e.message));
+  window.addEventListener("unhandledrejection", (e) => {
+    const reason = e.reason;
+    showFatal(reason && reason.message ? reason.message : String(reason));
+  });
+
   const ROW_H = 26;
   const PAGE = 500;
   /** 单个目录最多驻留多少条（内存上限，超出就停止追加）。 */
@@ -932,7 +947,11 @@
 
     if (total === 0) {
       rowsEl.style.transform = "translateY(0)";
-      const msg = p.error ? "" : p.pumping ? "读取中…" : "空文件夹";
+      const msg = p.error
+        ? ""
+        : p.pumping
+          ? "<b>读取中…</b>"
+          : "<b>空文件夹</b><span>F7 新建文件夹，F5 刷新</span>";
       rowsEl.innerHTML = msg ? `<div class="empty">${msg}</div>` : "";
       return;
     }
@@ -1016,14 +1035,16 @@
     const p = getPane(activePath());
     const sel = p.selected >= 0 ? p.entries[p.selected] : null;
     const clip = clipboard.path
-      ? `<span>剪贴板：${escapeHtml(clipboard.path.split(/[\\/]/).pop() || "")}</span>`
+      ? `<span class="seg muted">剪贴板 ${escapeHtml(clipboard.path.split(/[\\/]/).pop() || "")}</span>`
       : "";
     bar.innerHTML = `
-      <span>${p.total == null ? "—" : p.total} 项</span>
-      <span>${sel ? escapeHtml(sel.name) : "未选择"}</span>
+      <span class="seg">${p.total == null ? "—" : p.total} 项</span>
+      <span class="seg muted">${sel ? escapeHtml(sel.name) : "未选择"}</span>
       <span class="spacer"></span>
       ${clip}
-      <span>${isDesktop ? "本地磁盘" : "预览模式"}</span>
+      <span class="seg mode">${state.view === "miller" ? "MILLER" : "LIST"}</span>
+      ${currentTab().right ? '<span class="seg mode">SPLIT</span>' : ""}
+      <span class="seg">${isDesktop ? "本地" : "预览"}</span>
     `;
   }
 
@@ -1569,6 +1590,7 @@
       state.places = [];
     }
 
+    const hash = location.hash.replace(/^#/, "");
     const home = (state.places.find((x) => x.kind === "home") || state.places[0] || {}).path || "C:\\";
     const hashPath = /(?:^|&)path=([^&]+)/.exec(hash);
     const session = hashPath ? null : loadSession();
@@ -1583,7 +1605,6 @@
     }
 
     // 主题优先，避免首帧闪烁
-    const hash = location.hash.replace(/^#/, "");
     const hashTheme = /(?:^|&)theme=([a-z]+)/.exec(hash);
     let savedTheme = null;
     try {
@@ -1631,5 +1652,5 @@
     if (hash.split("&").includes("split")) toggleSplit();
   }
 
-  boot();
+  boot().catch((err) => showFatal(err && err.message ? err.message : String(err)));
 })();
