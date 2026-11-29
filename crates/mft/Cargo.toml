@@ -12,3 +12,4 @@ search = { path = "../search" }
 [target.'cfg(windows)'.dependencies]
 # MIT，https://github.com/wangfu91/usn-journal-rs ，见 docs/REFERENCES.md
 usn-journal-rs = "0.5"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem"] }

@@ -370,13 +370,13 @@
   // 全盘秒搜（MFT 索引）。浏览器预览模式给假数据，方便看界面。
   async function apiMftStatus() {
     if (!isDesktop)
-      return { elevated: false, building: false, drives: [{ root: "C:\\", count: 812345, builtAtMs: Date.now() - 3600e3 }], available: ["C:", "D:"] };
+      return { elevated: false, building: false, live: true, liveApplied: 37, drives: [{ root: "C:\\", count: 812345, builtAtMs: Date.now() - 86400e3, syncedAtMs: Date.now() - 120e3, journal: true }], available: ["C:", "D:"] };
     return invoke("mft_status");
   }
 
-  async function apiMftBuild() {
+  async function apiMftBuild(mode = "sync") {
     if (!isDesktop) throw new Error("浏览器预览模式不能建立全盘索引");
-    return invoke("mft_build", {});
+    return invoke("mft_build", { mode });
   }
 
   async function apiMftSearch(query, includeHidden, scope) {
@@ -3120,20 +3120,40 @@
         return;
       }
       const n = st.drives.reduce((a, d) => a + d.count, 0);
-      const oldest = Math.min(...st.drives.map((d) => d.builtAtMs));
+      const synced = Math.min(...st.drives.map((d) => d.syncedAtMs || d.builtAtMs));
+      const live = st.live ? `实时跟踪中（已更新 ${st.liveApplied}）` : "未实时跟踪";
       setSearchStatus(
-        `全盘索引 ${st.drives.map((d) => d.root.replace("\\", "")).join(" ")} · ${n.toLocaleString()} 项 · ${fmtAge(oldest)}建立`
+        `${st.drives.map((d) => d.root.replace("\\", "")).join(" ")} · ${n.toLocaleString()} 项 · ${live} · 上次同步 ${fmtAge(synced)}`
       );
+      const el = $("#search-status");
+      if (el && !st.building) {
+        const mk = (label, title, mode) => {
+          const b = document.createElement("button");
+          b.className = "status-link";
+          b.textContent = label;
+          b.title = title;
+          b.addEventListener("click", () => buildMft(mode));
+          return b;
+        };
+        el.append(
+          mk("同步", "补读程序关闭期间的改动（USN 日志，需一次管理员授权，通常数秒）", "sync"),
+          mk("重建", "完整重新枚举 MFT（需一次管理员授权）", "full")
+        );
+      }
     } catch (err) {
       setSearchStatus(`全盘索引不可用：${err && err.message ? err.message : err}`);
     }
   }
 
-  async function buildMft() {
-    setSearchStatus("正在建立全盘索引（请在 UAC 弹窗中允许）…");
+  async function buildMft(mode = "sync") {
+    setSearchStatus(
+      mode === "full"
+        ? "正在重建全盘索引（请在 UAC 弹窗中允许）…"
+        : "正在同步离线改动（请在 UAC 弹窗中允许）…"
+    );
     try {
-      await apiMftBuild();
-      flash("全盘索引已建立");
+      await apiMftBuild(mode);
+      flash(mode === "full" ? "全盘索引已重建" : "全盘索引已同步");
     } catch (err) {
       flash(`建立全盘索引：${err && err.message ? err.message : err}`);
     }
@@ -3342,9 +3362,13 @@
       cmd("快速预览", "Space", () => togglePreview()),
       cmd("系统右键菜单（选中项）", "Shift+右键", () => openSystemMenu(p, true)),
       cmd("属性（选中项）", "Alt+Enter", () => showProperties(p)),
-      cmd("建立 / 重建全盘索引", "UAC", () => {
+      cmd("同步全盘索引（补读离线改动）", "UAC", () => {
         openSearch(activePath(), "all");
-        buildMft();
+        buildMft("sync");
+      }),
+      cmd("完全重建全盘索引", "UAC", () => {
+        openSearch(activePath(), "all");
+        buildMft("full");
       }),
       cmd("设置", "Ctrl+,", () => openSettings()),
       cmd("快捷键帮助", "F1", () => showShortcuts()),

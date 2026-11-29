@@ -124,12 +124,6 @@ struct AppState {
     mft: Arc<MftState>,
 }
 
-#[derive(Default)]
-struct MftState {
-    loaded: std::sync::Once,
-    drives: std::sync::RwLock<Vec<Arc<mft::MftIndex>>>,
-    building: std::sync::atomic::AtomicBool,
-}
 
 /// 把一次阻塞操作放进资源池执行，并施加超时。
 async fn run_in_pool<T, F>(
@@ -1019,37 +1013,98 @@ fn open_path(path: String) -> Result<(), String> {
 }
 
 // ---------------- 全盘秒搜（MFT） ----------------
+//
+// 三条更新路径：
+// - 全量（UAC 一次）：提权子进程枚举 MFT；
+// - 离线补读（UAC 一次，数秒）：提权子进程从上次记下的 USN 位置读日志，日志失效时自动退回全量；
+// - 在线增量（普通权限）：监视已索引的盘根，事件 1 秒一批应用到内存索引，脏了每分钟落盘一次。
+
+struct MftState {
+    loaded: std::sync::Once,
+    drives: std::sync::RwLock<Vec<mft::MftIndex>>,
+    building: std::sync::atomic::AtomicBool,
+    live_started: std::sync::Once,
+    watch: Option<Arc<watch::WatchService>>,
+    /// 在线增量累计应用的变化数（界面显示用）。
+    live_applied: AtomicU64,
+}
+
+impl MftState {
+    fn new(watch: Option<Arc<watch::WatchService>>) -> Self {
+        Self {
+            loaded: std::sync::Once::new(),
+            drives: std::sync::RwLock::new(Vec::new()),
+            building: std::sync::atomic::AtomicBool::new(false),
+            live_started: std::sync::Once::new(),
+            watch,
+            live_applied: AtomicU64::new(0),
+        }
+    }
+}
 
 fn mft_dir() -> PathBuf {
     app_local_dir().join("mft")
 }
 
+fn mft_file(letter: char) -> PathBuf {
+    mft_dir().join(format!("{letter}.mft"))
+}
+
+/// 补读一个盘；没有旧索引或日志失效时全量重建。返回说明文字。
+fn mft_sync_one(letter: char, full: bool, out: &Path) -> Result<String, String> {
+    let file = out.join(format!("{letter}.mft"));
+    if !full {
+        if let Ok(mut idx) = mft::MftIndex::load(&file) {
+            match mft::catch_up(&mut idx, letter)? {
+                mft::CatchUp::Applied(n) => {
+                    idx.save(&file)?;
+                    return Ok(format!("{letter}: 补读 {n} 条改动"));
+                }
+                mft::CatchUp::NeedRebuild(why) => {
+                    let idx = mft::build(letter)?;
+                    idx.save(&file)?;
+                    return Ok(format!("{letter}: {why}，已全量重建"));
+                }
+            }
+        }
+    }
+    let idx = mft::build(letter)?;
+    idx.save(&file)?;
+    Ok(format!("{letter}: 全量 {} 项", idx.len()))
+}
+
+/// 提权子进程：`--mft-dump <sync|full> <盘符…> <输出目录>`。每盘结果写 `<盘>.ok` / `<盘>.err`。
 fn mft_dump_main() -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) != Some("--mft-dump") || args.len() < 4 {
+    if args.get(1).map(String::as_str) != Some("--mft-dump") || args.len() < 5 {
         return None;
     }
+    let full = args[2] == "full";
     let out = PathBuf::from(&args[args.len() - 1]);
     let mut failed = 0;
-    for d in &args[2..args.len() - 1] {
+    for d in &args[3..args.len() - 1] {
         let Some(letter) = d.chars().next() else { continue };
-        let result = mft::build(letter).and_then(|idx| idx.save(&out.join(format!("{letter}.mft"))));
-        if let Err(e) = result {
-            let _ = std::fs::write(out.join(format!("{letter}.err")), e);
-            failed += 1;
+        match mft_sync_one(letter, full, &out) {
+            Ok(msg) => {
+                let _ = std::fs::write(out.join(format!("{letter}.ok")), msg);
+            }
+            Err(e) => {
+                let _ = std::fs::write(out.join(format!("{letter}.err")), e);
+                failed += 1;
+            }
         }
     }
     Some(failed)
 }
 
-fn mft_load_dir() -> Vec<Arc<mft::MftIndex>> {
+fn mft_load_dir() -> Vec<mft::MftIndex> {
     let mut list = Vec::new();
     if let Ok(rd) = std::fs::read_dir(mft_dir()) {
         for e in rd.flatten() {
             let p = e.path();
             if p.extension().and_then(|x| x.to_str()) == Some("mft") {
                 if let Ok(idx) = mft::MftIndex::load(&p) {
-                    list.push(Arc::new(idx));
+                    list.push(idx);
                 }
             }
         }
@@ -1058,13 +1113,95 @@ fn mft_load_dir() -> Vec<Arc<mft::MftIndex>> {
     list
 }
 
-fn mft_ensure_loaded(m: &MftState) {
+fn mft_ensure_loaded(m: &Arc<MftState>) {
     m.loaded.call_once(|| {
         let list = mft_load_dir();
         if let Ok(mut w) = m.drives.write() {
             *w = list;
         }
     });
+    mft_start_live(m);
+}
+
+/// 在线增量：监视每个已索引盘根，变化 1 秒一批应用；脏索引每分钟落盘（落盘时压实）。
+fn mft_start_live(m: &Arc<MftState>) {
+    let Some(watch) = m.watch.clone() else { return };
+    let roots: Vec<String> = m
+        .drives
+        .read()
+        .map(|d| d.iter().map(|i| i.root().to_string()).collect())
+        .unwrap_or_default();
+    if roots.is_empty() {
+        return;
+    }
+    // 盘根监视可重复注册（新建索引的盘也要加上）。
+    for r in &roots {
+        let _ = watch.watch_tree(Path::new(r));
+    }
+    let m2 = m.clone();
+    m.live_started.call_once(move || {
+        let rx = watch.subscribe();
+        let _ = std::thread::Builder::new()
+            .name("ae-mft-live".into())
+            .spawn(move || mft_live_loop(m2, rx));
+    });
+}
+
+fn mft_live_loop(m: Arc<MftState>, rx: std::sync::mpsc::Receiver<watch::Change>) {
+    let mut changed: Vec<PathBuf> = Vec::new();
+    let mut removed: Vec<PathBuf> = Vec::new();
+    let mut last_flush = std::time::Instant::now();
+    let mut last_save = std::time::Instant::now();
+    loop {
+        match rx.recv_timeout(Duration::from_millis(300)) {
+            Ok(c) => {
+                match c.kind {
+                    watch::ChangeKind::Removed => removed.push(c.path),
+                    _ => changed.push(c.path),
+                }
+                // 突发大量事件（解压、npm install）时限制单批规模，避免长时间持写锁。
+                if changed.len() + removed.len() < 20_000 {
+                    continue;
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+        if (!changed.is_empty() || !removed.is_empty())
+            && last_flush.elapsed() >= Duration::from_secs(1)
+        {
+            changed.sort();
+            changed.dedup();
+            removed.sort();
+            removed.dedup();
+            if let Ok(mut drives) = m.drives.write() {
+                let mut n = 0;
+                for idx in drives.iter_mut() {
+                    n += idx.apply_paths(&changed, &removed);
+                }
+                m.live_applied.fetch_add(n as u64, Ordering::Relaxed);
+            }
+            changed.clear();
+            removed.clear();
+            last_flush = std::time::Instant::now();
+        }
+        if last_save.elapsed() >= Duration::from_secs(60) {
+            mft_save_dirty(&m);
+            last_save = std::time::Instant::now();
+        }
+    }
+}
+
+fn mft_save_dirty(m: &MftState) {
+    if m.building.load(Ordering::Acquire) {
+        return;
+    }
+    let Ok(drives) = m.drives.read() else { return };
+    for idx in drives.iter().filter(|i| i.is_dirty()) {
+        if let Some(letter) = idx.root().chars().next() {
+            let _ = idx.save(&mft_file(letter));
+        }
+    }
 }
 
 /// 本机本地盘符（固定盘）。非 NTFS 的会在导出时报错并跳过。
@@ -1088,6 +1225,9 @@ struct MftDrive {
     root: String,
     count: usize,
     built_at_ms: i64,
+    synced_at_ms: i64,
+    /// 能否离线补读（建索引时卷启用了 USN 日志）。
+    journal: bool,
 }
 
 #[derive(Serialize)]
@@ -1095,11 +1235,13 @@ struct MftDrive {
 struct MftStatusDto {
     elevated: bool,
     building: bool,
+    live: bool,
+    live_applied: u64,
     drives: Vec<MftDrive>,
     available: Vec<String>,
 }
 
-fn mft_status_of(m: &MftState) -> Result<MftStatusDto, String> {
+fn mft_status_of(m: &Arc<MftState>) -> Result<MftStatusDto, String> {
     mft_ensure_loaded(m);
     let drives = m
         .drives
@@ -1110,11 +1252,15 @@ fn mft_status_of(m: &MftState) -> Result<MftStatusDto, String> {
             root: i.root().to_string(),
             count: i.len(),
             built_at_ms: i.built_at_ms,
+            synced_at_ms: i.synced_at_ms,
+            journal: i.journal_id != 0,
         })
         .collect();
     Ok(MftStatusDto {
         elevated: mft::is_elevated(),
         building: m.building.load(Ordering::Acquire),
+        live: m.watch.is_some(),
+        live_applied: m.live_applied.load(Ordering::Relaxed),
         drives,
         available: ntfs_drives().into_iter().map(|c| format!("{c}:")).collect(),
     })
@@ -1125,53 +1271,72 @@ fn mft_status(state: State<'_, AppState>) -> Result<MftStatusDto, String> {
     mft_status_of(&state.mft)
 }
 
-/// 建立 / 重建全盘索引。未提权时弹一次 UAC，由提权子进程导出后主程序加载；主程序始终普通权限。
+/// 建立 / 同步全盘索引。`mode`：`sync`（默认，补读 USN，失效时自动全量）或 `full`。
+/// 未提权时弹一次 UAC，由提权子进程处理；主程序始终普通权限。
 #[tauri::command]
 async fn mft_build(
     state: State<'_, AppState>,
     drives: Option<Vec<String>>,
+    mode: Option<String>,
 ) -> Result<MftStatusDto, String> {
     let m = state.mft.clone();
     if m.building.swap(true, Ordering::AcqRel) {
-        return Err("全盘索引正在建立".into());
+        return Err("全盘索引正在处理".into());
     }
+    let full = mode.as_deref() == Some("full");
     let letters: Vec<char> = match drives {
         Some(d) if !d.is_empty() => d.iter().filter_map(|s| s.chars().next()).collect(),
         _ => ntfs_drives(),
     };
     let m2 = m.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+    let result = tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
         let dir = mft_dir();
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        // 先把在线增量落盘，子进程在最新文件上补读。
+        if let Ok(drives) = m2.drives.read() {
+            for idx in drives.iter().filter(|i| i.is_dirty()) {
+                if let Some(l) = idx.root().chars().next() {
+                    let _ = idx.save(&mft_file(l));
+                }
+            }
+        }
         for c in &letters {
             let _ = std::fs::remove_file(dir.join(format!("{c}.err")));
+            let _ = std::fs::remove_file(dir.join(format!("{c}.ok")));
         }
         if mft::is_elevated() {
             for c in &letters {
-                if let Err(e) = mft::build(*c).and_then(|i| i.save(&dir.join(format!("{c}.mft")))) {
-                    let _ = std::fs::write(dir.join(format!("{c}.err")), e);
+                match mft_sync_one(*c, full, &dir) {
+                    Ok(msg) => {
+                        let _ = std::fs::write(dir.join(format!("{c}.ok")), msg);
+                    }
+                    Err(e) => {
+                        let _ = std::fs::write(dir.join(format!("{c}.err")), e);
+                    }
                 }
             }
         } else {
-            let mut args = vec!["--mft-dump".to_string()];
+            let mut args = vec![
+                "--mft-dump".to_string(),
+                if full { "full" } else { "sync" }.to_string(),
+            ];
             args.extend(letters.iter().map(|c| c.to_string()));
             args.push(dir.display().to_string());
             shell::run_self_elevated(&args, Duration::from_secs(600))
                 .map_err(|e| e.to_string())?;
         }
-        let errs: Vec<String> = letters
-            .iter()
-            .filter_map(|c| {
-                std::fs::read_to_string(dir.join(format!("{c}.err")))
-                    .ok()
-                    .map(|e| format!("{c}: {e}"))
-            })
-            .collect();
+        let read = |ext: &str| -> Vec<String> {
+            letters
+                .iter()
+                .filter_map(|c| std::fs::read_to_string(dir.join(format!("{c}.{ext}"))).ok())
+                .collect()
+        };
+        let (oks, errs) = (read("ok"), read("err"));
         let list = mft_load_dir();
         m2.loaded.call_once(|| {});
         *m2.drives.write().map_err(|e| e.to_string())? = list;
         if errs.is_empty() {
-            Ok(())
+            Ok(oks.join("；"))
         } else {
             Err(errs.join("；"))
         }
@@ -1179,7 +1344,9 @@ async fn mft_build(
     .await
     .map_err(|e| e.to_string());
     m.building.store(false, Ordering::Release);
-    result??;
+    let summary = result??;
+    mft_start_live(&m);
+    let _ = summary;
     mft_status_of(&m)
 }
 
@@ -1213,18 +1380,17 @@ fn mft_search(
     let t = std::time::Instant::now();
     let limit = limit.unwrap_or(500).clamp(1, 5000);
     let scope = scope.map(|s| format!("{}\\", s.to_lowercase().trim_end_matches('\\')));
-    let drives = state.mft.drives.read().map_err(|e| e.to_string())?.clone();
+    let drives = state.mft.drives.read().map_err(|e| e.to_string())?;
     let mut hits = Vec::new();
     let mut total = 0;
     let mut indexed = 0;
-    for idx in drives {
+    for idx in drives.iter() {
         indexed += idx.len();
         if let Some(sc) = &scope {
             if !sc.starts_with(&idx.root().to_lowercase()) {
                 continue;
             }
         }
-        // 有范围时多取一些再按前缀过滤。
         let want = if scope.is_some() { limit * 20 } else { limit };
         let (h, n) = idx.query(&query, include_hidden.unwrap_or(false), want);
         if scope.is_none() {
@@ -2305,12 +2471,12 @@ fn main() {
                 256 * 1024 * 1024,
             ))),
             thumb_cancels: std::sync::Arc::new(Mutex::new(HashMap::new())),
-            watch: watch_service,
+            watch: watch_service.clone(),
             indexes,
             drop_zones: std::sync::Arc::new(Mutex::new(Vec::new())),
             pending_drops: std::sync::Arc::new(Mutex::new(Vec::new())),
             drop_seq: std::sync::Arc::new(AtomicU64::new(1)),
-            mft: Arc::new(MftState::default()),
+            mft: Arc::new(MftState::new(watch_service.clone())),
             watched_dirs: std::sync::Arc::new(Mutex::new(Vec::new())),
         })
         .setup(move |app| {
