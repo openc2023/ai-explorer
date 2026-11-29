@@ -266,6 +266,11 @@
     return invoke("drag_start", { paths });
   }
 
+  async function apiOpenPath(path) {
+    if (!isDesktop) throw new Error("浏览器预览模式不能打开文件");
+    return invoke("open_path", { path });
+  }
+
   async function apiPrefs() {
     if (!isDesktop) return { favorites: [], history: [], dropPolicy: "rename" };
     return invoke("prefs_get");
@@ -1540,6 +1545,10 @@
     if (!entry) return;
     if (entry.kind === "dir") {
       navigate(joinPath(p.path, entry.name));
+    } else {
+      apiOpenPath(joinPath(p.path, entry.name)).catch((err) => {
+        flash(`打开失败：${err && err.message ? err.message : err}`);
+      });
     }
   }
 

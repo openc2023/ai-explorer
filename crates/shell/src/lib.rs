@@ -72,7 +72,7 @@ pub fn encode_hdrop(paths: &[PathBuf]) -> Vec<u8> {
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{read_clipboard_files, write_clipboard_files};
+pub use windows::{open_path, read_clipboard_files, write_clipboard_files};
 
 #[cfg(windows)]
 pub mod drag {
@@ -82,7 +82,7 @@ pub mod drag {
 #[cfg(not(windows))]
 mod unsupported;
 #[cfg(not(windows))]
-pub use unsupported::{read_clipboard_files, write_clipboard_files};
+pub use unsupported::{open_path, read_clipboard_files, write_clipboard_files};
 #[cfg(not(windows))]
 pub mod drag {
     pub use super::unsupported::drag::*;

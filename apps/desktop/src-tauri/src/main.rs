@@ -823,8 +823,12 @@ fn paste_paths(
 }
 
 #[tauri::command]
-fn clipboard_read_files() -> Result<Vec<String>, String> {
-    shell::read_clipboard_files()
+fn open_path(path: String) -> Result<(), String> {
+    shell::open_path(std::path::Path::new(&path)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn clipboard_read_files() -> Result<Vec<String>, String> {    shell::read_clipboard_files()
         .map(|paths| {
             paths
                 .into_iter()
@@ -1458,6 +1462,7 @@ fn main() {
             transfer_cancel,
             transfer_move,
             paste_paths,
+            open_path,
             clipboard_read_files,
             clipboard_write_files,
             set_drop_policy,

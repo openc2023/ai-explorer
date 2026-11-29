@@ -1,12 +1,12 @@
 //! Windows 实现：CF_HDROP 剪贴板 + OLE 拖拽。
 
 use std::ffi::{c_void, OsString};
-use std::os::windows::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use windows::core::{implement, Ref, Result as WinResult, HRESULT};
+use windows::core::{implement, PCWSTR, Ref, Result as WinResult, HRESULT};
 use windows::Win32::Foundation::{
     DV_E_FORMATETC, E_NOTIMPL, HANDLE, HGLOBAL, HWND, OLE_E_ADVISENOTSUPPORTED, POINTL,
     DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
@@ -25,7 +25,8 @@ use windows::Win32::System::Ole::{
     RegisterDragDrop, RevokeDragDrop, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_NONE,
 };
 use windows::Win32::System::SystemServices::{MODIFIERKEYS_FLAGS, MK_LBUTTON, MK_SHIFT};
-use windows::Win32::UI::Shell::{DragQueryFileW, SHCreateStdEnumFmtEtc, HDROP};
+use windows::Win32::UI::Shell::{DragQueryFileW, SHCreateStdEnumFmtEtc, HDROP, ShellExecuteW};
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use crate::{encode_hdrop, ShellError, CF_HDROP};
 
@@ -127,6 +128,31 @@ pub fn write_clipboard_files(paths: &[PathBuf]) -> Result<(), ShellError> {
             free_hglobal(hglobal);
             Err(win_err(e))
         }
+    }
+}
+
+// ---------------- 默认程序打开 ----------------
+
+pub fn open_path(path: &Path) -> Result<(), ShellError> {
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    wide.push(0);
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR::null(),
+            PCWSTR(wide.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (result.0 as isize) <= 32 {
+        Err(ShellError::Os(format!(
+            "打开文件失败（ShellExecute 返回 {}）",
+            result.0 as isize
+        )))
+    } else {
+        Ok(())
     }
 }
 

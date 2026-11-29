@@ -365,7 +365,11 @@ fn resume_after_hard_kill_completes_move() {
                 .map(|e| e.path())
                 .find(|p| {
                     p.file_name()
-                        .map(|n| n.to_string_lossy().starts_with(".ae-move-"))
+                        .map(|n| {
+                            let n = n.to_string_lossy();
+                            // 只认最终日志，不能把正在写入的 .json.tmp 当成日志。
+                            n.starts_with(".ae-move-") && n.ends_with(".json")
+                        })
                         .unwrap_or(false)
                 })
         });
@@ -386,9 +390,26 @@ fn resume_after_hard_kill_completes_move() {
     child.kill().expect("TerminateProcess 应成功");
     let status = child.wait().expect("等待子进程退出");
     assert!(!status.success(), "子进程应被强制终止：{status:?}");
+    // 进程对象先于句柄表完全回收；给系统一点时间释放被杀进程的文件句柄。
+    std::thread::sleep(Duration::from_millis(100));
 
     assert!(src.exists(), "强杀后源仍在（复制阶段不删源）");
-    resume_move(&journal, &Cancel::new(), &Control::default()).expect("强杀后应能恢复");
+    let mut last_error = None;
+    for _ in 0..5 {
+        match resume_move(&journal, &Cancel::new(), &Control::default()) {
+            Ok(()) => {
+                last_error = None;
+                break;
+            }
+            Err(e) => {
+                last_error = Some(e);
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+    if let Some(e) = last_error {
+        panic!("强杀后恢复失败：{e}");
+    }
 
     assert!(!src.exists(), "恢复后源应删除");
     assert_eq!(fs::read(dst.join("a.txt")).unwrap(), b"alpha");

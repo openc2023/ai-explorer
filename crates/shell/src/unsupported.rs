@@ -13,6 +13,10 @@ pub fn write_clipboard_files(_paths: &[PathBuf]) -> Result<(), ShellError> {
     Err(ShellError::Unsupported)
 }
 
+pub fn open_path(_path: &std::path::Path) -> Result<(), ShellError> {
+    Err(ShellError::Unsupported)
+}
+
 pub mod drag {
     use super::*;
 
