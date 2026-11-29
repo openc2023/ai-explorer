@@ -1292,6 +1292,17 @@ button:focus-visible,
   font-size: 11px;
 }
 
+.shortcuts .props-line {
+  display: grid;
+  grid-template-columns: 170px 1fr;
+  gap: 12px;
+}
+
+.shortcuts .kbd {
+  color: var(--accent);
+  font-family: var(--mono);
+}
+
 .muted {
   color: var(--fg-faint);
 }

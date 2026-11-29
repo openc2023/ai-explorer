@@ -2738,6 +2738,59 @@
     return String(path).replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
   }
 
+  function showShortcuts() {
+    const rows = [
+      ["Ctrl+T / Ctrl+W", "新建 / 关闭标签页"],
+      ["Ctrl+\\ / Tab", "双栏 / 切换焦点"],
+      ["Ctrl+M", "列表 / 多列视图"],
+      ["Ctrl+F", "搜索当前目录"],
+      ["Ctrl+L", "编辑地址栏"],
+      ["Ctrl+H", "显示 / 隐藏文件"],
+      ["Ctrl+A", "全选已载入项"],
+      ["Ctrl+C / X / V", "复制 / 剪切 / 粘贴"],
+      ["Ctrl+Z", "撤销最近一次操作"],
+      ["Ctrl+D", "收藏当前目录"],
+      ["F2", "重命名（多选时批量重命名）"],
+      ["Delete / Shift+Delete", "回收站 / 永久删除"],
+      ["F5 / Ctrl+R", "刷新"],
+      ["F7 / Ctrl+Shift+N", "新建文件夹"],
+      ["Space", "快速预览"],
+      ["Alt+← / Alt+→", "后退 / 前进"],
+      ["Alt+Enter", "属性"],
+      ["Ctrl+, / F1", "设置 / 本帮助"],
+    ];
+    const backdrop = document.createElement("div");
+    backdrop.className = "conflict-backdrop";
+    backdrop.innerHTML = `
+      <div class="conflict-dialog props-dialog" role="dialog" aria-modal="true">
+        <h3>快捷键</h3>
+        <div class="props-list shortcuts">${rows
+          .map(
+            ([key, text]) =>
+              `<div class="props-line"><span class="kbd">${escapeHtml(
+                key
+              )}</span><span>${escapeHtml(text)}</span></div>`
+          )
+          .join("")}</div>
+        <div class="conflict-actions"><button id="shortcuts-close" class="primary">关闭</button></div>
+      </div>`;
+    document.body.appendChild(backdrop);
+    const close = () => backdrop.remove();
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) close();
+    });
+    const button = backdrop.querySelector("#shortcuts-close");
+    if (button) button.addEventListener("click", close);
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        close();
+        document.removeEventListener("keydown", onKey, true);
+      }
+    };
+    document.addEventListener("keydown", onKey, true);
+  }
+
   function showProperties(p) {
     const entries = selectedEntries(p);
     if (!entries.length) return;
@@ -3073,6 +3126,11 @@
     if (tag === "INPUT" || tag === "TEXTAREA") return;
 
     const p = getPane(activePath());
+    if (e.key === "F1" || (e.ctrlKey && e.key === "/")) {
+      e.preventDefault();
+      showShortcuts();
+      return;
+    }
     if (e.ctrlKey && e.key === ",") {
       e.preventDefault();
       if (settingsOpen()) closeSettings();
@@ -3337,6 +3395,8 @@
     if (closeBtn) closeBtn.addEventListener("click", closePreview);
     const settingsBtn = $("#settings-open");
     if (settingsBtn) settingsBtn.addEventListener("click", openSettings);
+    const helpBtn = $("#help-open");
+    if (helpBtn) helpBtn.addEventListener("click", showShortcuts);
     const transfersClose = $("#transfers-close");
     if (transfersClose) transfersClose.addEventListener("click", hideTransfers);
     const settingsLayer = $("#settings");

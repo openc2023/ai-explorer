@@ -56,7 +56,11 @@ impl WatchService {
             for path in &event.paths {
                 let key = lower(path);
                 for (root, revision) in shared.revisions.iter_mut() {
-                    if key == *root || key.starts_with(&format!("{root}\\")) || key.starts_with(&format!("{root}/")) {
+                    let root = root.trim_end_matches(['\\', '/']);
+                    if key == root
+                        || key.starts_with(&format!("{root}\\"))
+                        || key.starts_with(&format!("{root}/"))
+                    {
                         *revision = revision.wrapping_add(1);
                     }
                 }
