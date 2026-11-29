@@ -15,7 +15,9 @@ use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
-use task::{Cancel, Priority, ProgressSink, Scheduler, SubmitError, TaskHandle, WaitOutcome};
+use task::{
+    Cancel, Priority, ProgressSink, ResourceClass, Scheduler, SubmitError, TaskHandle, WaitOutcome,
+};
 
 const CHUNK: usize = 256 * 1024;
 
@@ -135,9 +137,11 @@ impl Engine {
         let control = Control::default();
         let job_control = control.clone();
 
-        let handle = self.scheduler.submit(spec.priority, move |cancel, sink| {
-            run_job(id, &spec, cancel, sink, &tx, &job_control)
-        })?;
+        let handle = self
+            .scheduler
+            .submit(ResourceClass::Transfer, spec.priority, move |cancel, sink| {
+                run_job(id, &spec, cancel, sink, &tx, &job_control)
+            })?;
 
         Ok(Transfer {
             id,
@@ -295,7 +299,11 @@ fn copy_once(
     }
 
     if spec.conflict == Conflict::Overwrite && target.exists() {
-        let _ = fs::remove_file(&target);
+        // 显式失败：不能把"删不掉旧目标"吞掉，否则 rename 可能覆盖或行为不确定。
+        fs::remove_file(&target).map_err(|e| {
+            let _ = fs::remove_file(&part);
+            CopyError::Failed(format!("覆盖前删除旧目标失败：{e}"))
+        })?;
     }
 
     if let Err(e) = fs::rename(&part, &target) {

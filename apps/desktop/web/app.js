@@ -220,6 +220,27 @@
     return invoke("dir_stamp", { path });
   }
 
+  async function apiTransferStart(src, dstDir) {
+    if (!isDesktop) throw new Error("浏览器预览模式没有真实传输");
+    return invoke("transfer_start", {
+      src,
+      dstDir,
+      conflict: "rename",
+      verify: false,
+      priority: "interactive",
+    });
+  }
+
+  async function apiTransferList() {
+    if (!isDesktop) return [];
+    return invoke("transfer_list");
+  }
+
+  async function apiTransferCmd(command, id) {
+    if (!isDesktop) return;
+    return invoke(command, { id });
+  }
+
   async function apiRename(path, newName) {
     if (!isDesktop) {
       await new Promise((r) => setTimeout(r, 40));
@@ -1070,6 +1091,7 @@
 
     p.pumping = true;
     notify(p);
+    const seq = p.loadSeq || 0;
     try {
       const page = await apiList(p.path, {
         cursor: p.cursor,
@@ -1077,6 +1099,11 @@
         sortKey: p.sortKey,
         sortDesc: p.sortDesc,
       });
+      // 快速切换目录/刷新后，迟到的旧结果必须丢弃，不能覆盖当前目录。
+      if (seq !== (p.loadSeq || 0)) {
+        p.pumping = false;
+        return;
+      }
       p.entries.push(...page.entries.filter((e) => state.showHidden || !e.hidden));
       p.total = page.total ?? p.entries.length;
       p.truncated = Boolean(page.truncated) || p.entries.length >= MAX_LOADED;
@@ -1109,6 +1136,7 @@
   }
 
   function reloadPane(p, keepSelection = true) {
+    p.loadSeq = (p.loadSeq || 0) + 1;
     if (keepSelection && p.selected >= 0) {
       p.reselectName = p.entries[p.selected] ? p.entries[p.selected].name : null;
     }
@@ -1404,6 +1432,146 @@
   function settingsOpen() {
     const el = $("#settings");
     return el ? !el.classList.contains("hidden") : false;
+  }
+
+  // ---------------- 传输队列 ----------------
+
+  const transferCache = new Map();
+  let transferTimer = null;
+
+  function fmtEta(seconds) {
+    if (!Number.isFinite(seconds)) return "—";
+    if (seconds < 60) return `${Math.max(1, Math.round(seconds))} 秒`;
+    return `${Math.round(seconds / 60)} 分`;
+  }
+
+  function startTransferPolling() {
+    if (transferTimer) return;
+    transferTimer = setInterval(refreshTransfers, 700);
+  }
+
+  function stopTransferPolling() {
+    if (transferTimer) {
+      clearInterval(transferTimer);
+      transferTimer = null;
+    }
+  }
+
+  function showTransfers() {
+    const el = $("#transfers");
+    if (!el) return;
+    el.classList.remove("hidden");
+    refreshTransfers();
+    startTransferPolling();
+  }
+
+  function hideTransfers() {
+    const el = $("#transfers");
+    if (el) el.classList.add("hidden");
+    stopTransferPolling();
+  }
+
+  async function refreshTransfers() {
+    const body = $("#transfers-body");
+    if (!body) return;
+
+    if (!isDesktop) {
+      body.innerHTML = '<div class="transfer-row">预览模式：不支持真实传输</div>';
+      return;
+    }
+
+    let list;
+    try {
+      list = await apiTransferList();
+    } catch {
+      return;
+    }
+
+    const now = Date.now();
+    body.innerHTML = "";
+    let active = 0;
+
+    for (const job of list) {
+      const terminal = ["done", "failed", "cancelled", "skipped"].includes(job.state);
+      if (!terminal) active += 1;
+
+      const prev = transferCache.get(job.id) || { done: 0, at: now };
+      const dt = Math.max(1, now - prev.at) / 1000;
+      const speed = terminal ? 0 : Math.max(0, (job.done - prev.done) / dt);
+      transferCache.set(job.id, { done: job.done, at: now });
+
+      const name = job.path ? job.path.split(/[\\/]/).pop() : `任务 ${job.id}`;
+      const pct = job.total ? Math.min(100, (job.done / job.total) * 100) : 0;
+      const eta = job.total && speed > 1 ? (job.total - job.done) / speed : null;
+
+      const row = document.createElement("div");
+      row.className = "transfer-row";
+      row.innerHTML = `
+        <div class="name"><span>${escapeHtml(name)}</span><span>${job.state}</span></div>
+        <div class="bar"><i style="width:${pct.toFixed(1)}%"></i></div>
+        <div class="meta">
+          <span>${fmtSize(job.done)} / ${job.total == null ? "?" : fmtSize(job.total)}</span>
+          <span>${speed > 1 ? fmtSize(speed) + "/s" : "—"} · ${job.total ? "剩余 " + fmtEta(eta) : ""}</span>
+        </div>
+      `;
+
+      if (!terminal) {
+        const actions = document.createElement("div");
+        actions.className = "actions";
+        const pause = document.createElement("button");
+        pause.textContent = "暂停";
+        pause.addEventListener("click", () => apiTransferCmd("transfer_pause", job.id));
+        const resume = document.createElement("button");
+        resume.textContent = "继续";
+        resume.addEventListener("click", () => apiTransferCmd("transfer_resume", job.id));
+        const cancel = document.createElement("button");
+        cancel.textContent = "取消";
+        cancel.addEventListener("click", () => apiTransferCmd("transfer_cancel", job.id));
+        actions.append(pause, resume, cancel);
+        row.appendChild(actions);
+      }
+
+      if (job.error) {
+        const err = document.createElement("div");
+        err.className = "meta";
+        err.textContent = job.error;
+        row.appendChild(err);
+      }
+
+      body.appendChild(row);
+    }
+
+    if (list.length === 0) {
+      body.innerHTML = '<div class="transfer-row">暂无传输任务</div>';
+    }
+    if (active === 0) {
+      setTimeout(() => {
+        if (transferTimer) stopTransferPolling();
+      }, 1500);
+    }
+  }
+
+  async function startTransferToOtherPane() {
+    const tab = currentTab();
+    if (!tab.right) {
+      flash("先按 Ctrl+\\ 打开双栏，再复制到另一栏");
+      return;
+    }
+    const pane = getPane(activePath());
+    const entry = selectedEntry(pane);
+    if (!entry) {
+      flash("先选中一个文件");
+      return;
+    }
+    const src = joinPath(pane.path, entry.name);
+    const dst = tab.active === "right" ? tab.left : tab.right;
+    try {
+      await apiTransferStart(src, dst);
+      showTransfers();
+      flash(`已加入传输队列：${entry.name}`);
+    } catch (err) {
+      flash(String(err && err.message ? err.message : err));
+    }
   }
 
   // ---------------- 快速预览（空格） ----------------
@@ -1721,6 +1889,11 @@
       renameSelected(p);
       return;
     }
+    if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "c") {
+      e.preventDefault();
+      startTransferToOtherPane();
+      return;
+    }
     if (e.ctrlKey && e.key.toLowerCase() === "c") {
       e.preventDefault();
       copySelected(p);
@@ -1785,6 +1958,8 @@
     if (closeBtn) closeBtn.addEventListener("click", closePreview);
     const settingsBtn = $("#settings-open");
     if (settingsBtn) settingsBtn.addEventListener("click", openSettings);
+    const transfersClose = $("#transfers-close");
+    if (transfersClose) transfersClose.addEventListener("click", hideTransfers);
     const settingsLayer = $("#settings");
     if (settingsLayer) {
       settingsLayer.addEventListener("click", (e) => {

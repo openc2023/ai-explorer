@@ -16,6 +16,8 @@ serde_json = { workspace = true }
 vfs = { path = "../../../crates/vfs" }
 ops = { path = "../../../crates/ops" }
 plugin = { path = "../../../crates/plugin" }
+task = { path = "../../../crates/task" }
+transfer = { path = "../../../crates/transfer" }
 
 [target.'cfg(windows)'.dependencies]
 winrecycle = { path = "../../../crates/winrecycle" }

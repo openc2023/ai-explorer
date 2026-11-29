@@ -20,12 +20,7 @@ fn scratch(tag: &str) -> PathBuf {
 }
 
 fn engine() -> Engine {
-    let scheduler = Arc::new(Scheduler::new(Config {
-        interactive_workers: 2,
-        background_workers: 1,
-        max_abandoned: 4,
-    }));
-    Engine::new(scheduler)
+    Engine::new(Arc::new(Scheduler::new(Config::default())))
 }
 
 #[test]
@@ -137,5 +132,41 @@ fn verify_detects_difference() {
 
     fs::write(&b, b"hellp").unwrap();
     assert!(verify_files(&a, &b).is_err());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn overwrite_failure_keeps_original_target() {
+    let dir = scratch("overwrite-fail");
+    let src = dir.join("a.txt");
+    fs::write(&src, b"new").unwrap();
+    let dst_dir = dir.join("dst");
+    fs::create_dir_all(&dst_dir).unwrap();
+
+    // 目标位置是一个非空目录：remove_file 必然失败，用来看"失败时原目标是否被保住"。
+    let target = dst_dir.join("a.txt");
+    fs::create_dir_all(&target).unwrap();
+    fs::write(target.join("keep.txt"), b"old").unwrap();
+
+    let mut spec = Spec::new(&src, &dst_dir);
+    spec.conflict = Conflict::Overwrite;
+    spec.verify = false;
+    let engine = engine();
+    let t = engine.start(spec).expect("start");
+    match t.wait(Duration::from_secs(5)) {
+        WaitOutcome::Done(Err(_)) => {}
+        other => panic!("覆盖非空目录目标应失败，实际 {other:?}"),
+    }
+
+    assert!(target.is_dir(), "失败时不得破坏原目标");
+    assert_eq!(fs::read(target.join("keep.txt")).unwrap(), b"old");
+
+    let leftovers: Vec<_> = fs::read_dir(&dst_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains("ae-part"))
+        .collect();
+    assert!(leftovers.is_empty(), "失败后不应残留临时文件：{leftovers:?}");
     let _ = fs::remove_dir_all(&dir);
 }

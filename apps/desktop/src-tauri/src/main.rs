@@ -5,17 +5,72 @@
 //! 这一层只做两件事：把 UI 的请求转给 `vfs`，把结果转成可序列化的 DTO。
 //! 不在这里写文件操作逻辑，也不在这里做任何阻塞式等待（后续会改为 spawn_blocking）。
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use ops::{Conflict, CopyOptions, Quarantine};
 use plugin::{PluginHost, PluginView};
 use serde::Serialize;
 use tauri::State;
+use task::{Priority, ResourceClass, Scheduler, WaitOutcome};
+use transfer::{Conflict as XConflict, Engine, Event, Spec, Transfer};
 use vfs::{Cancel, Kind, ListReq, LocalFs, Sort, SortKey, Vfs};
+
+struct TransferEntry {
+    transfer: Transfer,
+    state: String,
+    done: u64,
+    total: Option<u64>,
+    path: Option<String>,
+    error: Option<String>,
+}
 
 struct AppState {
     plugins: Mutex<PluginHost>,
+    scheduler: std::sync::Arc<Scheduler>,
+    transfers: Mutex<HashMap<u64, TransferEntry>>,
+    engine: Engine,
+}
+
+/// 把一次阻塞操作放进资源池执行，并施加超时。
+async fn run_in_pool<T, F>(
+    scheduler: std::sync::Arc<Scheduler>,
+    class: ResourceClass,
+    timeout: Duration,
+    work: F,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(move || {
+        let slot: std::sync::Arc<Mutex<Option<Result<T, String>>>> =
+            std::sync::Arc::new(Mutex::new(None));
+        let slot2 = slot.clone();
+
+        let handle = scheduler
+            .submit(class, Priority::Interactive, move |_c: &task::Cancel, _p: &task::ProgressSink| {
+                let result = work();
+                *slot2.lock().expect("slot poisoned") = Some(result);
+                Ok(())
+            })
+            .map_err(|e| e.to_string())?;
+
+        match handle.wait(timeout) {
+            WaitOutcome::Done(Ok(())) => slot
+                .lock()
+                .expect("slot poisoned")
+                .take()
+                .unwrap_or_else(|| Err("任务没有返回结果".to_string())),
+            WaitOutcome::Done(Err(e)) => Err(e),
+            WaitOutcome::Timeout { .. } => Err("任务超时：IO 可能已卡死，已放弃等待".to_string()),
+            WaitOutcome::CancelledQueued => Err("任务在开始前被取消".to_string()),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn plugin_root() -> PathBuf {
@@ -104,8 +159,26 @@ fn kind_str(kind: Kind) -> &'static str {
     }
 }
 
+/// 在阻塞线程里驱动一个立即完成的 future（LocalFs 内部是同步实现）。
+fn block_on<F: std::future::Future>(mut future: F) -> F::Output {
+    use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+    fn noop(_: *const ()) {}
+    static VTABLE: RawWakerVTable =
+        RawWakerVTable::new(|p| RawWaker::new(p, &VTABLE), noop, noop, noop);
+    let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) };
+    let mut cx = Context::from_waker(&waker);
+    let mut pinned = unsafe { std::pin::Pin::new_unchecked(&mut future) };
+    loop {
+        match pinned.as_mut().poll(&mut cx) {
+            Poll::Ready(value) => return value,
+            Poll::Pending => std::thread::yield_now(),
+        }
+    }
+}
+
 #[tauri::command]
 async fn list_dir(
+    state: State<'_, AppState>,
     path: String,
     cursor: Option<String>,
     limit: Option<usize>,
@@ -123,32 +196,33 @@ async fn list_dir(
         dirs_first: true,
     };
 
-    let req = ListReq::new(PathBuf::from(&path))
+    let req = ListReq::new(PathBuf::from(path))
         .limit(limit.unwrap_or(500))
         .cursor(cursor)
         .sort(sort);
 
-    // 每次请求独立取消源；后续接 UI 取消时会换成由前端持有的 token。
-    let cancel = Cancel::new();
-    let page = LocalFs::new().list(req, &cancel).await.map_err(|e| e.to_string())?;
-
-    Ok(PageDto {
-        entries: page
-            .entries
-            .into_iter()
-            .map(|e| EntryDto {
-                name: e.name,
-                kind: kind_str(e.kind),
-                size: e.size,
-                mtime_ms: e.mtime_ms,
-                hidden: e.hidden,
-                readonly: e.readonly,
-            })
-            .collect(),
-        next: page.next,
-        total: page.total,
-        truncated: page.truncated,
+    run_in_pool(state.scheduler.clone(), ResourceClass::LocalIo, Duration::from_secs(10), move || {
+        let cancel = Cancel::new();
+        let page = block_on(LocalFs::new().list(req, &cancel)).map_err(|e| e.to_string())?;
+        Ok(PageDto {
+            entries: page
+                .entries
+                .into_iter()
+                .map(|e| EntryDto {
+                    name: e.name,
+                    kind: kind_str(e.kind),
+                    size: e.size,
+                    mtime_ms: e.mtime_ms,
+                    hidden: e.hidden,
+                    readonly: e.readonly,
+                })
+                .collect(),
+            next: page.next,
+            total: page.total,
+            truncated: page.truncated,
+        })
     })
+    .await
 }
 
 #[tauri::command]
@@ -496,13 +570,157 @@ fn dir_stamp(path: String) -> Result<i64, String> {
     vfs::entry::to_unix_ms(mtime).ok_or_else(|| "无法转换时间戳".to_string())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TransferSnapshot {
+    id: u64,
+    state: String,
+    done: u64,
+    total: Option<u64>,
+    path: Option<String>,
+    error: Option<String>,
+}
+
+fn refresh(entry: &mut TransferEntry) {
+    while let Ok(event) = entry.transfer.events.try_recv() {
+        match event {
+            Event::Started { total, .. } => {
+                entry.total = total;
+                entry.state = "running".into();
+            }
+            Event::Progress { done, total, .. } => {
+                entry.done = done;
+                entry.total = total;
+            }
+            Event::Retrying { attempt, .. } => entry.state = format!("retry-{attempt}"),
+            Event::Done { path, .. } => {
+                entry.state = "done".into();
+                entry.path = Some(path.to_string_lossy().into_owned());
+                entry.done = entry.total.unwrap_or(entry.done);
+            }
+            Event::Skipped { path, .. } => {
+                entry.state = "skipped".into();
+                entry.path = Some(path.to_string_lossy().into_owned());
+            }
+            Event::Cancelled { .. } => entry.state = "cancelled".into(),
+            Event::Failed { error, .. } => {
+                entry.state = "failed".into();
+                entry.error = Some(error);
+            }
+        }
+    }
+}
+
+fn snapshot(id: u64, entry: &mut TransferEntry) -> TransferSnapshot {
+    refresh(entry);
+    TransferSnapshot {
+        id,
+        state: entry.state.clone(),
+        done: entry.done,
+        total: entry.total,
+        path: entry.path.clone(),
+        error: entry.error.clone(),
+    }
+}
+
+#[tauri::command]
+fn transfer_start(
+    state: State<'_, AppState>,
+    src: String,
+    dst_dir: String,
+    conflict: Option<String>,
+    verify: Option<bool>,
+    priority: Option<String>,
+) -> Result<u64, String> {
+    let mut spec = Spec::new(PathBuf::from(src), PathBuf::from(dst_dir));
+    spec.conflict = match conflict.as_deref() {
+        Some("skip") => XConflict::Skip,
+        Some("overwrite") => XConflict::Overwrite,
+        _ => XConflict::Rename,
+    };
+    // 完整性校验是可配置策略：普通复制默认不做 SHA-256 复读。
+    spec.verify = verify.unwrap_or(false);
+    spec.priority = match priority.as_deref() {
+        Some("background") => Priority::Background,
+        _ => Priority::Interactive,
+    };
+
+    let transfer = state.engine.start(spec).map_err(|e| e.to_string())?;
+    let id = transfer.id;
+    state
+        .transfers
+        .lock()
+        .map_err(|e| e.to_string())?
+        .insert(
+            id,
+            TransferEntry {
+                transfer,
+                state: "queued".into(),
+                done: 0,
+                total: None,
+                path: None,
+                error: None,
+            },
+        );
+    Ok(id)
+}
+
+#[tauri::command]
+fn transfer_status(state: State<'_, AppState>, id: u64) -> Result<TransferSnapshot, String> {
+    let mut guard = state.transfers.lock().map_err(|e| e.to_string())?;
+    let entry = guard.get_mut(&id).ok_or_else(|| format!("传输任务不存在：{id}"))?;
+    Ok(snapshot(id, entry))
+}
+
+#[tauri::command]
+fn transfer_list(state: State<'_, AppState>) -> Vec<TransferSnapshot> {
+    let mut out = Vec::new();
+    if let Ok(mut guard) = state.transfers.lock() {
+        for (id, entry) in guard.iter_mut() {
+            out.push(snapshot(*id, entry));
+        }
+    }
+    out.sort_by_key(|s| s.id);
+    out
+}
+
+#[tauri::command]
+fn transfer_pause(state: State<'_, AppState>, id: u64) -> Result<(), String> {
+    let guard = state.transfers.lock().map_err(|e| e.to_string())?;
+    let entry = guard.get(&id).ok_or_else(|| format!("传输任务不存在：{id}"))?;
+    entry.transfer.control.pause();
+    Ok(())
+}
+
+#[tauri::command]
+fn transfer_resume(state: State<'_, AppState>, id: u64) -> Result<(), String> {
+    let guard = state.transfers.lock().map_err(|e| e.to_string())?;
+    let entry = guard.get(&id).ok_or_else(|| format!("传输任务不存在：{id}"))?;
+    entry.transfer.control.resume();
+    Ok(())
+}
+
+#[tauri::command]
+fn transfer_cancel(state: State<'_, AppState>, id: u64) -> Result<(), String> {
+    let guard = state.transfers.lock().map_err(|e| e.to_string())?;
+    let entry = guard.get(&id).ok_or_else(|| format!("传输任务不存在：{id}"))?;
+    entry.transfer.cancel();
+    Ok(())
+}
+
 fn main() {
     let host = PluginHost::discover(plugin_root(), plugin_scope())
         .expect("初始化插件宿主失败（检查 %APPDATA%\\AIExplorer\\plugins）");
 
+    let scheduler = std::sync::Arc::new(Scheduler::new(task::Config::default()));
+    let engine = Engine::new(scheduler.clone());
+
     tauri::Builder::default()
         .manage(AppState {
             plugins: Mutex::new(host),
+            scheduler,
+            transfers: Mutex::new(HashMap::new()),
+            engine,
         })
         .invoke_handler(tauri::generate_handler![
             list_dir,
@@ -519,7 +737,13 @@ fn main() {
             purge_quarantine,
             plugins_list,
             plugin_set_enabled,
-            plugin_invoke
+            plugin_invoke,
+            transfer_start,
+            transfer_status,
+            transfer_list,
+            transfer_pause,
+            transfer_resume,
+            transfer_cancel
         ])
         .run(tauri::generate_context!())
         .expect("failed to run AI Explorer");

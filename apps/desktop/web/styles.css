@@ -954,6 +954,99 @@ button:focus-visible,
   display: none;
 }
 
+/* ---------- 传输面板 ---------- */
+
+.transfers {
+  position: fixed;
+  right: 12px;
+  bottom: 34px;
+  width: min(420px, 46vw);
+  max-height: 46vh;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: calc(var(--radius) + 2px);
+  box-shadow: var(--overlay-shadow);
+  z-index: 8;
+  overflow: hidden;
+}
+
+.transfers.hidden {
+  display: none;
+}
+
+.transfers-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line-soft);
+  font: 11.5px var(--mono);
+  color: var(--fg-dim);
+}
+
+.transfers-body {
+  overflow: auto;
+  padding: 6px 10px;
+  display: grid;
+  gap: 6px;
+}
+
+.transfer-row {
+  display: grid;
+  gap: 3px;
+  font: 11px var(--mono);
+  color: var(--fg-dim);
+}
+
+.transfer-row .name {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--fg);
+}
+
+.transfer-row .bar {
+  height: 4px;
+  background: var(--panel-3);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.transfer-row .bar i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.transfer-row .meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--fg-faint);
+}
+
+.transfer-row .actions {
+  display: flex;
+  gap: 6px;
+}
+
+.transfer-row .actions button {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg-dim);
+  border-radius: 3px;
+  padding: 1px 6px;
+  font: 10.5px var(--mono);
+  cursor: default;
+}
+
+.transfer-row .actions button:hover {
+  color: var(--fg);
+  border-color: var(--accent-line);
+}
+
 /* ---------- 快速预览（空格） ---------- */
 
 .preview {
