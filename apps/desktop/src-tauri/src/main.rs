@@ -302,7 +302,7 @@ async fn delete_path(path: String, permanent: Option<bool>) -> Result<DeleteOutc
 
         #[cfg(windows)]
         {
-            match winrecycle::recycle(std::slice::from_ref(&p)) {
+            match winrecycle::recycle(std::slice::from_ref(&p), &std::env::temp_dir()) {
                 Ok(()) => {
                     return Ok(DeleteOutcome {
                         kind: "recycle".to_string(),

@@ -1,0 +1,11 @@
+[package]
+name = "transfer"
+description = "传输引擎：队列、进度、暂停/取消、冲突策略、临时文件与完整性校验"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+task = { path = "../task" }
+sha2 = "0.10"

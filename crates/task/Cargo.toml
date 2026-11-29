@@ -1,0 +1,9 @@
+[package]
+name = "task"
+description = "统一任务调度：双优先级工作池、并发上限、取消、进度、超时与卡死线程记账"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]

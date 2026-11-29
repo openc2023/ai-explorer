@@ -1,0 +1,141 @@
+//! 传输引擎测试：进度、取消、冲突、覆盖、校验。
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use task::{Config, Scheduler, WaitOutcome};
+use transfer::{verify_files, Conflict, Engine, Event, Spec};
+
+fn scratch(tag: &str) -> PathBuf {
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = base.join(format!("xfer-{tag}-{nanos}"));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn engine() -> Engine {
+    let scheduler = Arc::new(Scheduler::new(Config {
+        interactive_workers: 2,
+        background_workers: 1,
+        max_abandoned: 4,
+    }));
+    Engine::new(scheduler)
+}
+
+#[test]
+fn copies_with_verification_and_reports_progress() {
+    let dir = scratch("ok");
+    let src = dir.join("a.bin");
+    let payload = vec![7u8; 1024 * 1024];
+    fs::write(&src, &payload).unwrap();
+    let dst_dir = dir.join("dst");
+    fs::create_dir_all(&dst_dir).unwrap();
+
+    let engine = engine();
+    let t = engine.start(Spec::new(&src, &dst_dir)).expect("start");
+
+    let mut saw_progress = false;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        match t.events.recv_timeout(Duration::from_millis(200)) {
+            Ok(Event::Progress { .. }) => saw_progress = true,
+            Ok(Event::Done { path, .. }) => {
+                assert_eq!(fs::read(path).unwrap(), payload);
+                assert!(saw_progress, "应至少收到一次进度事件");
+                let _ = fs::remove_dir_all(&dir);
+                return;
+            }
+            Ok(Event::Failed { error, .. }) => panic!("失败：{error}"),
+            Ok(_) => {}
+            Err(_) => {}
+        }
+    }
+    panic!("10 秒内未完成");
+}
+
+#[test]
+fn cancel_leaves_no_target_and_no_partial() {
+    let dir = scratch("cancel");
+    let src = dir.join("big.bin");
+    fs::write(&src, vec![1u8; 64 * 1024 * 1024]).unwrap();
+    let dst_dir = dir.join("dst");
+    fs::create_dir_all(&dst_dir).unwrap();
+
+    let engine = engine();
+    let t = engine.start(Spec::new(&src, &dst_dir)).expect("start");
+
+    // 等到第一次进度，再取消。
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if let Ok(Event::Progress { .. }) = t.events.recv_timeout(Duration::from_millis(100)) {
+            break;
+        }
+    }
+    t.cancel();
+    let _ = t.wait(Duration::from_secs(5));
+
+    let leftovers: Vec<_> = fs::read_dir(&dst_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(leftovers.is_empty(), "取消后不应留下目标或临时文件：{leftovers:?}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn conflict_rename_keeps_both() {
+    let dir = scratch("rename");
+    let src = dir.join("a.txt");
+    fs::write(&src, b"new").unwrap();
+    let dst_dir = dir.join("dst");
+    fs::create_dir_all(&dst_dir).unwrap();
+    fs::write(dst_dir.join("a.txt"), b"old").unwrap();
+
+    let engine = engine();
+    let t = engine.start(Spec::new(&src, &dst_dir)).expect("start");
+    assert!(matches!(t.wait(Duration::from_secs(5)), WaitOutcome::Done(Ok(()))));
+
+    assert_eq!(fs::read(dst_dir.join("a.txt")).unwrap(), b"old");
+    assert_eq!(fs::read(dst_dir.join("a (2).txt")).unwrap(), b"new");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn overwrite_replaces_target() {
+    let dir = scratch("overwrite");
+    let src = dir.join("a.txt");
+    fs::write(&src, b"new").unwrap();
+    let dst_dir = dir.join("dst");
+    fs::create_dir_all(&dst_dir).unwrap();
+    fs::write(dst_dir.join("a.txt"), b"old").unwrap();
+
+    let mut spec = Spec::new(&src, &dst_dir);
+    spec.conflict = Conflict::Overwrite;
+    let engine = engine();
+    let t = engine.start(spec).expect("start");
+    assert!(matches!(t.wait(Duration::from_secs(5)), WaitOutcome::Done(Ok(()))));
+
+    assert_eq!(fs::read(dst_dir.join("a.txt")).unwrap(), b"new");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn verify_detects_difference() {
+    let dir = scratch("verify");
+    let a = dir.join("a.bin");
+    let b = dir.join("b.bin");
+    fs::write(&a, b"hello").unwrap();
+    fs::write(&b, b"hello").unwrap();
+    assert!(verify_files(&a, &b).is_ok());
+
+    fs::write(&b, b"hellp").unwrap();
+    assert!(verify_files(&a, &b).is_err());
+    let _ = fs::remove_dir_all(&dir);
+}

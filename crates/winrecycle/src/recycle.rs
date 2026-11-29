@@ -1,152 +1,109 @@
-use std::fs;
+//! 官方回收站删除：`IFileOperation` + `FOF_ALLOWUNDO`。
+//!
+//! 为什么还要"探针"：在受限会话/被策略接管的机器上，`IFileOperation` 会返回成功但文件
+//! **永久消失**（实测过）。所以删除真实文件前，先用一个临时文件验证"删除后确实能在
+//! 回收站里按原路径查到"，验证失败就返回 `Unavailable`，由调用方回退私有回收区。
+//! 这样既用官方接口，又不会静默永久删除。
+
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::{RecycleError, Result};
+use windows::core::PCWSTR;
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+};
+use windows::Win32::UI::Shell::{
+    FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName, FOF_ALLOWUNDO,
+    FOF_NOCONFIRMATION, FOF_NO_UI,
+};
 
-static SEQ: AtomicU64 = AtomicU64::new(0);
+use crate::{bin, RecycleError, Result};
 
-/// 删除到系统回收站。
-///
-/// 实现方式：按 Windows 的存储格式写入 `$Recycle.Bin\<SID>\$R<id>` + `$I<id>`。
-///
-/// 为什么不用 `IFileOperation`：在本机（非交互会话）实测它返回成功、文件却**永久消失**，
-/// 回收站里查不到 —— 对用户来说这是静默永久删除，不可接受。直接写 $I/$R 的语义与
-/// 资源管理器一致，且能自己验证（写前检查、写失败回滚）。
-pub fn recycle(paths: &[PathBuf]) -> Result<()> {
+fn wide(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+}
+
+fn shell_delete(path: &Path) -> Result<()> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+
+        let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)
+            .map_err(|e| RecycleError::Shell(e.message()))?;
+        op.SetOperationFlags(FOF_ALLOWUNDO | FOF_NO_UI | FOF_NOCONFIRMATION)
+            .map_err(|e| RecycleError::Shell(e.message()))?;
+
+        let w = wide(path);
+        let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None)
+            .map_err(|e| RecycleError::Shell(format!("{}：{}", path.display(), e.message())))?;
+        op.DeleteItem(&item, None)
+            .map_err(|e| RecycleError::Shell(format!("{}：{}", path.display(), e.message())))?;
+        op.PerformOperations()
+            .map_err(|e| RecycleError::Shell(e.message()))?;
+    }
+    Ok(())
+}
+
+/// 删除到系统回收站。会先做一次探针，不可用则返回 `Unavailable`，绝不假装成功。
+pub fn recycle(paths: &[PathBuf], probe_dir: &Path) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    if !probe(probe_dir) {
+        return Err(RecycleError::Unavailable(
+            "系统回收站未通过探针（受限会话或被策略接管），改用私有回收区".to_string(),
+        ));
+    }
+
     for path in paths {
-        recycle_one(path)?;
-    }
-    Ok(())
-}
+        if path.parent().is_none() {
+            return Err(RecycleError::Refused("拒绝删除根目录"));
+        }
+        shell_delete(path)?;
 
-fn recycle_one(path: &Path) -> Result<()> {
-    if path.parent().is_none() {
-        return Err(RecycleError::Refused("拒绝删除根目录"));
-    }
-
-    let meta = fs::symlink_metadata(path).map_err(|e| RecycleError::from_io(path, &e))?;
-    let drive = drive_root(path)?;
-    let bin_root = drive.join("$Recycle.Bin");
-    let sid_dir = writable_sid_dir(&bin_root)?;
-
-    let id = next_id();
-    let data_path = sid_dir.join(format!("$R{id}"));
-    let index_path = sid_dir.join(format!("$I{id}"));
-
-    // 同卷：直接改名（回收站与源文件在同一盘符）。
-    if let Err(e) = fs::rename(path, &data_path) {
-        return Err(RecycleError::from_io(path, &e));
-    }
-
-    if let Err(e) = write_index(&index_path, path, &meta) {
-        // 回滚：宁可删除失败，也不能让文件卡在半路。
-        let _ = fs::rename(&data_path, path);
-        return Err(e);
+        // 删除后必须能在回收站记录里按原路径找到，否则视为"未真正回收"。
+        let needle = path.to_string_lossy().to_lowercase();
+        let found = bin::entries()
+            .iter()
+            .any(|e| e.original.to_string_lossy().to_lowercase() == needle);
+        if !found {
+            return Err(RecycleError::NotRecycled(path.to_path_buf()));
+        }
     }
 
     Ok(())
 }
 
-fn drive_root(path: &Path) -> Result<PathBuf> {
-    let s = path.to_string_lossy();
-    let bytes = s.as_bytes();
-    if bytes.len() >= 2 && bytes[1] == b':' {
-        Ok(PathBuf::from(format!("{}:\\", &s[..1])))
-    } else {
-        Err(RecycleError::Refused("只能用绝对路径（盘符开头）删除到回收站"))
-    }
-}
-
-/// 找到当前用户可写的回收站 SID 目录。
-fn writable_sid_dir(bin_root: &Path) -> Result<PathBuf> {
-    let rd = fs::read_dir(bin_root).map_err(|e| RecycleError::from_io(bin_root, &e))?;
-
-    for entry in rd.flatten() {
-        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-            continue;
-        }
-        let probe = entry.path().join(".ae-write-probe");
-        match fs::write(&probe, b"") {
-            Ok(()) => {
-                let _ = fs::remove_file(&probe);
-                return Ok(entry.path());
-            }
-            Err(_) => continue,
-        }
-    }
-
-    Err(RecycleError::Shell(format!(
-        "没有可写的回收站目录：{}（可能被策略禁用）",
-        bin_root.display()
-    )))
-}
-
-fn next_id() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+/// 用临时文件验证：删除后能否在回收站里查到原路径。
+pub fn probe(probe_dir: &Path) -> bool {
+    let _ = std::fs::create_dir_all(probe_dir);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    format!("{nanos:032x}{seq:04x}")
-}
+    let file = probe_dir.join(format!("ae-recycle-probe-{stamp}.tmp"));
 
-/// `$I` 记录：`u64 version | u64 size | u64 deleted_at | u32 path_chars | UTF-16 path（含结尾 NUL）`
-fn build_index(original: &Path, size: u64, deleted_at: u64) -> Vec<u8> {
-    let mut units: Vec<u16> = original.to_string_lossy().encode_utf16().collect();
-    units.push(0);
-    let chars = units.len() as u32;
-
-    let mut buf = Vec::with_capacity(28 + units.len() * 2);
-    buf.extend_from_slice(&2u64.to_le_bytes());
-    buf.extend_from_slice(&size.to_le_bytes());
-    buf.extend_from_slice(&deleted_at.to_le_bytes());
-    buf.extend_from_slice(&chars.to_le_bytes());
-    for unit in &units {
-        buf.extend_from_slice(&unit.to_le_bytes());
-    }
-    buf
-}
-
-fn write_index(index_path: &Path, original: &Path, meta: &fs::Metadata) -> Result<()> {
-    let size: u64 = if meta.is_dir() { 0 } else { meta.len() };
-    let buf = build_index(original, size, filetime_now());
-    fs::write(index_path, &buf).map_err(|e| RecycleError::from_io(index_path, &e))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn index_bytes_roundtrip_through_parser() {
-        let original = Path::new(r"C:\Users\USER\Desktop\项目\贴图.exr");
-        let buf = build_index(original, 4096, 133_000_000_000_000_000);
-
-        let version = u64::from_le_bytes(buf[0..8].try_into().unwrap());
-        assert_eq!(version, 2);
-        let size = u64::from_le_bytes(buf[8..16].try_into().unwrap());
-        assert_eq!(size, 4096);
-
-        let parsed = crate::bin::parse_index_bytes(&buf).unwrap();
-        assert_eq!(parsed, original);
+    if std::fs::write(&file, b"probe").is_err() {
+        return false;
     }
 
-    #[test]
-    fn filetime_epoch_offset_is_sane() {
-        let ft = filetime_now();
-        // 2026 年对应的 FILETIME 应明显大于 Unix 纪元偏移
-        assert!(ft > 116_444_736_000_000_000);
+    if shell_delete(&file).is_err() {
+        let _ = std::fs::remove_file(&file);
+        return false;
     }
-}
 
-/// 100ns 间隔、1601-01-01 起算的 FILETIME。
-fn filetime_now() -> u64 {
-    const UNIX_EPOCH_AS_FILETIME: u64 = 116_444_736_000_000_000;
-    let unix_100ns = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64 / 100)
-        .unwrap_or(0);
-    UNIX_EPOCH_AS_FILETIME + unix_100ns
+    let needle = file.to_string_lossy().to_lowercase();
+    let found = bin::entries()
+        .iter()
+        .any(|e| e.original.to_string_lossy().to_lowercase() == needle);
+
+    if found {
+        // 清理探针：优先还原再删除；失败也不影响结论。
+        if bin::restore(&file).is_err() {
+            let _ = std::fs::remove_file(&file);
+        } else {
+            let _ = std::fs::remove_file(&file);
+        }
+    }
+
+    found
 }

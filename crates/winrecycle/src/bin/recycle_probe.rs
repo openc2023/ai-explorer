@@ -18,7 +18,7 @@ fn main() {
     let before = winrecycle::entries().len();
     println!("回收站可解析条目（前）：{before}");
 
-    match winrecycle::recycle(&[file.clone()]) {
+    match winrecycle::recycle(std::slice::from_ref(&file), &dir) {
         Ok(()) => println!("PASS 删除：已交给系统回收站"),
         Err(e) => {
             println!("FAIL 删除：{e}");

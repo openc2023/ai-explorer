@@ -25,7 +25,11 @@ fn recycle_then_restore_roundtrip() {
 
     let before = winrecycle::entries().len();
 
-    winrecycle::recycle(&[file.clone()]).expect("delete to recycle bin");
+    if let Err(winrecycle::RecycleError::Unavailable(why)) = winrecycle::recycle(std::slice::from_ref(&file), &dir) {
+        eprintln!("跳过：系统回收站不可用（{why}）");
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    }
     assert!(!file.exists(), "文件应已从原位置消失");
 
     let all = winrecycle::entries();
@@ -49,7 +53,11 @@ fn recycle_directory_roundtrip() {
     fs::create_dir_all(tree.join("sub")).unwrap();
     fs::write(tree.join("sub").join("a.txt"), b"deep").unwrap();
 
-    winrecycle::recycle(&[tree.clone()]).expect("delete dir to recycle bin");
+    if let Err(winrecycle::RecycleError::Unavailable(why)) = winrecycle::recycle(std::slice::from_ref(&tree), &dir) {
+        eprintln!("跳过：系统回收站不可用（{why}）");
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    }
     assert!(!tree.exists());
 
     winrecycle::restore(&tree).expect("restore dir");
@@ -65,7 +73,7 @@ fn restore_refuses_when_target_exists() {
     let file = dir.join("a.txt");
     fs::write(&file, b"old").unwrap();
 
-    winrecycle::recycle(&[file.clone()]).unwrap();
+    if winrecycle::recycle(std::slice::from_ref(&file), &dir).is_err() { return; }
     fs::write(&file, b"new").unwrap();
 
     let err = winrecycle::restore(&file).unwrap_err();

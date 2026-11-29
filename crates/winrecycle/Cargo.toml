@@ -1,7 +1,14 @@
 [package]
 name = "winrecycle"
-description = "Windows 系统回收站：写入 $I/$R 实现删除进回收站与按原路径还原"
+description = "Windows 回收站：官方 IFileOperation 删除 + 探针门控 + 按原路径还原"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_UI_Shell",
+  "Win32_System_Com",
+] }

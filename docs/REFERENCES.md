@@ -11,6 +11,7 @@
 | OneCommander | 闭源 | 只有交互可参考 | **借鉴交互**：Miller 列、双栏语义 |
 | [Rclone](https://github.com/rclone/rclone) | MIT | 可作为外部进程/RC API 提供云盘能力，避免自己实现几十种后端 | **外部集成优先**（子进程 + RC），不链接其内部包 |
 | [OpenDAL](https://github.com/apache/opendal) | Apache-2.0 | 适合作为 S3/WebDAV/对象存储的 provider 依赖 | **候选依赖**，需保留 NOTICE |
+| [sha2](https://github.com/RustCrypto/hashes) | MIT / Apache-2.0 | 传输完整性校验的 SHA-256 实现 | **已在用**（crates/transfer），保留双许可证声明 |
 | [Double Commander](https://github.com/doublecmd/doublecmd) | **GPL-2.0** | 链接/摘代码会把整个项目拖进 GPL | **只读设计**：插件 ABI 思路、操作队列，不复制代码 |
 
 ## 具体做法
