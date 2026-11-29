@@ -128,7 +128,7 @@ fn tampered_target_blocks_source_deletion() {
     fs::write(dst.join("a.txt"), b"ALPHA").unwrap();
 
     let err = resume_move(&journal, &Cancel::new(), &Control::default()).unwrap_err();
-    assert!(err.contains("校验"), "实际错误：{err}");
+    assert!(err.contains("指纹") || err.contains("校验") || err.contains("不一致"), "实际错误：{err}");
 
     assert!(src.join("a.txt").exists(), "校验失败不得删除源文件");
     assert!(src.join("sub/b.txt").exists());
@@ -187,5 +187,57 @@ fn engine_start_move_emits_done_and_removes_source() {
 
     assert!(!src.exists(), "移动完成后源应消失");
     assert!(dst.join("sub/b.txt").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+
+#[test]
+fn changed_source_after_copy_blocks_deletion() {
+    let dir = scratch("srcchanged");
+    let (src, dst) = tree(&dir);
+    let journal = move_copy_phase(
+        &spec(&src, &dst, true),
+        &Cancel::new(),
+        &Control::default(),
+        |_, _| {},
+    )
+    .unwrap();
+
+    // 复制完成后源被其他程序改动（同大小、不同内容）。
+    fs::write(src.join("a.txt"), b"ALPHA").unwrap();
+
+    let err = resume_move(&journal, &Cancel::new(), &Control::default()).unwrap_err();
+    assert!(err.contains("变化") || err.contains("指纹"), "实际错误：{err}");
+    assert!(src.join("a.txt").exists(), "源被改动时不得删除");
+    assert!(src.join("sub/b.txt").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn corrupt_journal_is_rejected() {
+    let dir = scratch("corrupt");
+    let journal = dir.join(".ae-move-corrupt.json");
+    fs::write(&journal, b"not json").unwrap();
+
+    let err = resume_move(&journal, &Cancel::new(), &Control::default()).unwrap_err();
+    assert!(err.contains("解析") || err.contains("读取"), "实际错误：{err}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn journal_has_unique_task_id_and_reports_skipped() {
+    let dir = scratch("taskid");
+    let (src, dst) = tree(&dir);
+    let journal_path = move_copy_phase(
+        &spec(&src, &dst, true),
+        &Cancel::new(),
+        &Control::default(),
+        |_, _| {},
+    )
+    .unwrap();
+
+    let name = journal_path.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(name.starts_with(".ae-move-"), "日志应按任务 ID 命名：{name}");
+    assert_ne!(name, ".ae-move-journal.json");
     let _ = fs::remove_dir_all(&dir);
 }

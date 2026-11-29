@@ -449,8 +449,9 @@ fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
 }
 
 /// 收集普通文件；跳过符号链接与目录联接点，防止循环与意外递归。
-fn collect_files(root: &Path) -> Result<Vec<(PathBuf, u64, i64)>, String> {
+fn collect_files(root: &Path) -> Result<(Vec<(PathBuf, u64, i64)>, Vec<String>), String> {
     let mut out = Vec::new();
+    let mut skipped = Vec::new();
     let mut stack = vec![(root.to_path_buf(), PathBuf::new(), 0usize)];
 
     while let Some((dir, rel, depth)) = stack.pop() {
@@ -463,8 +464,10 @@ fn collect_files(root: &Path) -> Result<Vec<(PathBuf, u64, i64)>, String> {
                 Ok(m) => m,
                 Err(_) => continue,
             };
+            let child_name = entry.file_name();
             if meta.file_type().is_symlink() || is_reparse(&meta) {
-                continue; // 不跟随链接/联接点
+                skipped.push(rel.join(&child_name).to_string_lossy().replace('\\', "/"));
+                continue; // 不跟随链接/联接点，但必须上报
             }
             let child_rel = rel.join(entry.file_name());
             if meta.is_dir() {
@@ -474,7 +477,7 @@ fn collect_files(root: &Path) -> Result<Vec<(PathBuf, u64, i64)>, String> {
             }
         }
     }
-    Ok(out)
+    Ok((out, skipped))
 }
 
 fn load_journal(path: &Path) -> Journal {
@@ -553,7 +556,7 @@ pub fn copy_tree(
         return Err("目标目录不能位于源目录内部".into());
     }
 
-    let files = collect_files(&src)?;
+    let (files, _skipped) = collect_files(&src)?;
     let total: u64 = files.iter().map(|(_, size, _)| *size).sum();
     let journal_path = dst.join(".ae-resume.json");
     let mut journal = if spec.resume {
@@ -676,6 +679,8 @@ pub struct MoveEntry {
     pub rel: String,
     pub size: u64,
     pub mtime_ms: i64,
+    /// 复制时源文件的 SHA-256（十六进制）。删源前必须复核。
+    pub src_sha: Option<String>,
     pub copied: bool,
     pub verified: bool,
     pub deleted: bool,
@@ -683,16 +688,22 @@ pub struct MoveEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MoveJournal {
+    pub task_id: String,
     pub src_root: String,
     pub dst_root: String,
     pub verify: bool,
     /// copy | delete
     pub phase: String,
+    pub skipped: Vec<String>,
     pub entries: Vec<MoveEntry>,
 }
 
-fn journal_path(dst: &Path) -> PathBuf {
-    dst.join(".ae-move-journal.json")
+fn journal_path(dst: &Path, task_id: &str) -> PathBuf {
+    dst.join(format!(".ae-move-{task_id}.json"))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn save_move_journal(path: &Path, journal: &MoveJournal) -> Result<(), String> {
@@ -723,13 +734,23 @@ pub fn move_copy_phase(
         return Err("目标目录不能位于源目录内部".into());
     }
 
-    let files = collect_files(&src)?;
+    let (files, skipped) = collect_files(&src)?;
     let total: u64 = files.iter().map(|(_, size, _)| *size).sum();
     fs::create_dir_all(&dst).map_err(|e| format!("创建目标目录：{e}"))?;
 
-    let jpath = journal_path(&dst);
+    let task_id = format!(
+        "{}-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0),
+        std::process::id()
+    );
+    let jpath = journal_path(&dst, &task_id);
     // 允许从已有记录继续复制（崩溃恢复）。
     let mut journal = load_move_journal(&jpath).unwrap_or(MoveJournal {
+        task_id,
+        skipped,
         src_root: src.to_string_lossy().into_owned(),
         dst_root: dst.to_string_lossy().into_owned(),
         verify: spec.verify,
@@ -768,6 +789,13 @@ pub fn move_copy_phase(
             return Err(format!("目标大小不一致：{}", target.display()));
         }
 
+        // 移动一律做强校验：记录源哈希，并确认目标与源一致。
+        let src_hash = sha256_file(&src.join(&rel))?;
+        let target_hash = sha256_file(&target)?;
+        if src_hash != target_hash {
+            return Err(format!("复制后内容不一致：{}", target.display()));
+        }
+
         done += size;
         progress(done, Some(total));
 
@@ -776,6 +804,7 @@ pub fn move_copy_phase(
             rel: rel_key,
             size,
             mtime_ms: mtime,
+            src_sha: Some(hex(&src_hash)),
             copied: true,
             verified: true,
             deleted: false,
@@ -820,9 +849,19 @@ pub fn finish_move(
         if meta.len() != journal.entries[i].size {
             return Err(format!("目标大小变化，停止删除源：{}", target.display()));
         }
-        if journal.verify {
-            verify_files(&src_root.join(journal.entries[i].rel.replace('/', "\\")), &target)
-                .map_err(|e| format!("目标校验失败，停止删除源：{e}"))?;
+        // 复核源文件身份：大小、mtime、内容指纹都必须与复制时一致。
+        let src_path = src_root.join(journal.entries[i].rel.replace('/', "\\"));
+        let src_meta = fs::metadata(&src_path)
+            .map_err(|e| format!("源文件不可读，停止删除：{e}"))?;
+        if src_meta.len() != journal.entries[i].size || mtime_ms(&src_meta) != journal.entries[i].mtime_ms {
+            return Err(format!("源文件在复制后发生变化，停止删除：{}", src_path.display()));
+        }
+        if let Some(expected) = &journal.entries[i].src_sha {
+            let actual = hex(&sha256_file(&src_path)?);
+            let target_hash = hex(&sha256_file(&target)?);
+            if &actual != expected || &target_hash != expected {
+                return Err(format!("源或目标内容指纹不一致，停止删除：{}", src_path.display()));
+            }
         }
 
         fs::remove_file(src_root.join(journal.entries[i].rel.replace('/', "\\")))
