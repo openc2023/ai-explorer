@@ -41,7 +41,9 @@ if (bad) {
   process.exit(1);
 }
 
-// 主题数量统计
-const themeCount = (css.match(/\[data-theme="/g) || []).length;
-const typeTokens = (css.match(/--t-[a-z]+:/g) || []).length;
-console.log(`OK：组件层无颜色字面量；主题 ${themeCount} 套；类型令牌 ${typeTokens} 处定义（含各主题覆盖）。`);
+// 主题数量统计（只数选择器行，避免把注释里的示例算进去）
+const themeCount = (css.match(/^\[data-theme="[a-z0-9]+"\]\s*\{/gm) || []).length;
+const typeNames = new Set((css.match(/--t-[a-z]+:/g) || []).map((s) => s.slice(0, -1)));
+console.log(
+  `OK：组件层无颜色字面量；主题 ${themeCount} 套；类型令牌 ${typeNames.size} 个（各主题按需覆盖）。`
+);
