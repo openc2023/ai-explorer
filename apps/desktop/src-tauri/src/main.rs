@@ -1001,6 +1001,35 @@ fn open_path(path: String) -> Result<(), String> {
     shell::open_path(std::path::Path::new(&path)).map_err(|e| e.to_string())
 }
 
+/// 系统右键菜单（资源管理器同款，含第三方扩展）。在隔离子进程里弹出，扩展崩溃/挂死不影响主窗口。
+/// `x`/`y` 为屏幕物理像素；省略时在鼠标处弹出。返回所选命令的规范动词（取消为 null）。
+#[tauri::command]
+async fn shell_menu(
+    paths: Vec<String>,
+    x: Option<i32>,
+    y: Option<i32>,
+    extended: Option<bool>,
+) -> Result<Option<String>, String> {
+    let paths: Vec<std::path::PathBuf> = paths.into_iter().map(Into::into).collect();
+    let at = x.zip(y);
+    tauri::async_runtime::spawn_blocking(move || {
+        shell::ctxmenu::show_context_menu(&paths, at, extended.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+/// 系统属性对话框（多选为合并属性页），同样在隔离子进程里打开。
+#[tauri::command]
+async fn shell_properties(paths: Vec<String>) -> Result<(), String> {
+    let paths: Vec<std::path::PathBuf> = paths.into_iter().map(Into::into).collect();
+    tauri::async_runtime::spawn_blocking(move || shell::ctxmenu::show_properties(&paths))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn reveal_path(path: String) -> Result<(), String> {
     shell::reveal_in_explorer(std::path::Path::new(&path)).map_err(|e| e.to_string())
@@ -1952,6 +1981,10 @@ fn transfer_cancel(state: State<'_, AppState>, id: u64) -> Result<(), String> {
 }
 
 fn main() {
+    // 系统右键菜单子进程模式：在任何 Tauri/插件初始化之前分流，进程极轻、用完即退。
+    if let Some(code) = shell::ctxmenu::helper_main() {
+        std::process::exit(code);
+    }
     let host = PluginHost::discover(plugin_root(), plugin_scope())
         .expect("初始化插件宿主失败（检查 %APPDATA%\\AIExplorer\\plugins）");
 
@@ -1998,11 +2031,14 @@ fn main() {
             #[cfg(windows)]
             {
                 use tauri::Manager;
+                eprintln!("setup: begin");
 
                 let window = app
                     .get_webview_window("main")
                     .ok_or_else(|| "主窗口不存在".to_string())?;
+                eprintln!("setup: window found");
                 let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+                eprintln!("setup: hwnd={hwnd}");
 
                 let state = app.state::<AppState>();
                 let engine = state.engine.clone();
@@ -2064,6 +2100,8 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            shell_menu,
+            shell_properties,
             list_dir,
             places,
             new_folder,

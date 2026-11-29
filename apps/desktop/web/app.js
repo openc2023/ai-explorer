@@ -301,6 +301,17 @@
     return invoke("reveal_path", { path });
   }
 
+  // 系统右键菜单 / 属性：后端在隔离子进程里弹出，扩展崩溃或挂死不影响本窗口。
+  async function apiShellMenu(paths, extended = false) {
+    if (!isDesktop) throw new Error("浏览器预览模式没有系统菜单");
+    return invoke("shell_menu", { paths, extended });
+  }
+
+  async function apiShellProperties(paths) {
+    if (!isDesktop) throw new Error("浏览器预览模式没有系统属性");
+    return invoke("shell_properties", { paths });
+  }
+
   async function apiPrefs() {
     if (!isDesktop) return { favorites: [], history: [], dropPolicy: "rename" };
     return invoke("prefs_get");
@@ -995,6 +1006,11 @@
       }
       const idx = Number(row.dataset.index);
       if (!(p.selection && p.selection.has(idx))) selectIndex(p, idx);
+      // Shift+右键：直接弹出系统菜单（含扩展动词），与资源管理器“显示更多选项”一致。
+      if (e.shiftKey && isDesktop) {
+        openSystemMenu(p, true);
+        return;
+      }
       showEntryMenu(p, e.clientX, e.clientY);
     });
 
@@ -1235,6 +1251,11 @@
       }
       const idx = Number(row.dataset.index);
       if (!(p.selection && p.selection.has(idx))) selectIndex(p, idx);
+      // Shift+右键：直接弹出系统菜单（含扩展动词），与资源管理器“显示更多选项”一致。
+      if (e.shiftKey && isDesktop) {
+        openSystemMenu(p, true);
+        return;
+      }
       showEntryMenu(p, e.clientX, e.clientY);
     });
 
@@ -2621,6 +2642,12 @@
       const btn = document.createElement("button");
       btn.className = "ctx-item" + (item.danger ? " danger" : "");
       btn.textContent = item.label;
+      if (item.hint) {
+        const hint = document.createElement("span");
+        hint.className = "ctx-hint";
+        hint.textContent = item.hint;
+        btn.appendChild(hint);
+      }
       btn.disabled = Boolean(item.disabled);
       btn.addEventListener("click", () => {
         closeContextMenu();
@@ -2690,9 +2717,28 @@
           });
         },
       },
-      { label: "属性", action: () => showProperties(p) },
-      { label: "刷新", action: () => reloadPane(p) },
+      { separator: true },
+      {
+        label: "更多选项（系统菜单）",
+        hint: "Shift+右键",
+        action: () => openSystemMenu(p, false),
+      },
+      { label: "属性", hint: "Alt+Enter", action: () => showProperties(p) },
+      { label: "刷新", hint: "F5", action: () => reloadPane(p) },
     ]);
+  }
+
+  // 系统菜单里的删除/重命名/剪切/复制/粘贴已被后端过滤（由本程序自己的命令负责冲突与撤销），
+  // 其余命令（打开方式、发送到、压缩、Git、杀毒扫描……）交给系统执行，执行后监视器会触发刷新。
+  async function openSystemMenu(p, extended) {
+    const paths = selectedPaths(p);
+    if (!paths.length) return;
+    try {
+      const verb = await apiShellMenu(paths, extended);
+      if (verb !== null && verb !== undefined) setTimeout(() => reloadPane(p), 400);
+    } catch (err) {
+      flash(`系统菜单：${err && err.message ? err.message : err}`);
+    }
   }
 
   function showBlankMenu(p, x, y) {
@@ -2794,6 +2840,17 @@
   function showProperties(p) {
     const entries = selectedEntries(p);
     if (!entries.length) return;
+    if (isDesktop) {
+      apiShellProperties(selectedPaths(p)).catch((err) => {
+        flash(`系统属性不可用，显示简要信息：${err && err.message ? err.message : err}`);
+        showPropertiesSummary(p, entries);
+      });
+      return;
+    }
+    showPropertiesSummary(p, entries);
+  }
+
+  function showPropertiesSummary(p, entries) {
     const total = entries.reduce((sum, e) => sum + (e.size || 0), 0);
     const newest = entries.reduce(
       (max, e) => Math.max(max, e.mtimeMs || 0),

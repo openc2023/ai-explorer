@@ -89,6 +89,29 @@ pub mod drag {
     pub use super::windows::drag::*;
 }
 
+/// 系统右键菜单 / 属性对话框（移植自 Keel，见 ctxmenu.rs 文件头）。
+#[cfg(windows)]
+pub mod ctxmenu;
+#[cfg(not(windows))]
+pub mod ctxmenu {
+    use crate::ShellError;
+    use std::path::PathBuf;
+    pub const HELPER_FLAG: &str = "--shell-menu";
+    pub fn helper_main() -> Option<i32> {
+        None
+    }
+    pub fn show_context_menu(
+        _paths: &[PathBuf],
+        _at: Option<(i32, i32)>,
+        _extended: bool,
+    ) -> Result<Option<String>, ShellError> {
+        Err(ShellError::Unsupported)
+    }
+    pub fn show_properties(_paths: &[PathBuf]) -> Result<(), ShellError> {
+        Err(ShellError::Unsupported)
+    }
+}
+
 #[cfg(not(windows))]
 mod unsupported;
 #[cfg(not(windows))]

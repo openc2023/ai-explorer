@@ -1453,6 +1453,18 @@ button:focus-visible,
   color: var(--on-accent);
 }
 
+.ctx-hint {
+  margin-left: auto;
+  padding-left: 18px;
+  font: 11px var(--mono);
+  color: var(--fg-faint);
+}
+
+.ctx-item:hover .ctx-hint {
+  color: inherit;
+  opacity: 0.7;
+}
+
 .ctx-sep {
   height: 1px;
   margin: 4px 6px;
