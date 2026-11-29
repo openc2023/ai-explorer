@@ -133,6 +133,16 @@
       }))
       .filter((e) => e.kind === "dir" || e.name !== "ai-explorer" || path !== "C:\\Users\\USER\\Downloads");
 
+    if (opts.filter) {
+      const f = opts.filter.toLowerCase();
+      const re = /[*?]/.test(f)
+        ? new RegExp("^" + f.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$")
+        : null;
+      for (let i = rows.length - 1; i >= 0; i--) {
+        const n = rows[i].name.toLowerCase();
+        if (re ? !re.test(n) : !n.includes(f)) rows.splice(i, 1);
+      }
+    }
     const key = opts.sortKey || "name";
     const dir = opts.sortDesc ? -1 : 1;
     rows.sort((a, b) => {
@@ -163,6 +173,7 @@
       limit: opts.limit ?? PAGE,
       sortKey: opts.sortKey ?? "name",
       sortDesc: Boolean(opts.sortDesc),
+      filter: opts.filter || null,
     });
   }
 
@@ -958,6 +969,7 @@
     const colhead = root.querySelector(".colhead");
     p.root = root;
     buildColhead(colhead, p, root);
+    updateQuickFilterBar(p);
     colhead.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       showColMenu(e.clientX, e.clientY);
@@ -1374,6 +1386,7 @@
   /** 数据变化后通知所有已注册的视图刷新。 */
   function notify(p) {
     for (const view of p.views) view();
+    if (p.filter) updateQuickFilterBar(p);
     renderStatus();
   }
 
@@ -1862,6 +1875,7 @@
         limit: PAGE,
         sortKey: p.sortKey,
         sortDesc: p.sortDesc,
+        filter: p.filter || "",
       });
       // 快速切换目录/刷新后，迟到的旧结果必须丢弃，不能覆盖当前目录。
       if (seq !== (p.loadSeq || 0)) {
@@ -2023,6 +2037,11 @@
   }
 
   function navigate(path, record = true) {
+    const leaving = panes.get(activePath());
+    if (leaving && leaving.filter && leaving.path !== path) {
+      leaving.filter = "";
+      resetPaneData(leaving);
+    }
     if (!path) return;
     closePreview();
     if (
@@ -4056,6 +4075,68 @@
     if (it) setTimeout(() => it.run(), 0);
   }
 
+  // ---------------- 快速过滤（直接打字） ----------------
+  // 在列表里直接输入字符即按名称过滤当前文件夹（后端在排序结果上过滤后分页，大目录也不卡）。
+  // Backspace 删字，Esc 清除，离开文件夹自动清除。支持 * ? 通配。
+
+  let qfilterTimer = null;
+
+  function resetPaneData(pane) {
+    pane.entries = [];
+    pane.total = null;
+    pane.cursor = null;
+    pane.done = false;
+    pane.pumping = false;
+    pane.selected = -1;
+    pane.selection = new Set();
+    pane.anchor = -1;
+    pane.error = null;
+    pane.loadSeq = (pane.loadSeq || 0) + 1;
+  }
+
+  function setQuickFilter(p, text) {
+    p.filter = text;
+    updateQuickFilterBar(p);
+    if (qfilterTimer) clearTimeout(qfilterTimer);
+    qfilterTimer = setTimeout(() => {
+      resetPaneData(p);
+      renderAll();
+    }, 120);
+  }
+
+  function updateQuickFilterBar(p) {
+    const rootEl = p.root;
+    if (!rootEl) return;
+    let bar = rootEl.querySelector(".qfilter");
+    if (!p.filter) {
+      if (bar) bar.remove();
+      return;
+    }
+    if (!bar) {
+      bar = document.createElement("div");
+      bar.className = "qfilter";
+      const head = rootEl.querySelector(".colhead");
+      head.after(bar);
+    }
+    const count = p.done && p.total != null ? `${p.entries.length} 项` : "过滤中…";
+    bar.innerHTML = "";
+    const k = document.createElement("span");
+    k.className = "qfilter-k";
+    k.textContent = "过滤";
+    const v = document.createElement("span");
+    v.className = "qfilter-v";
+    v.textContent = p.filter;
+    const n = document.createElement("span");
+    n.className = "qfilter-n";
+    n.textContent = `${count} · Backspace 删字 · Esc 清除`;
+    const x = document.createElement("button");
+    x.className = "preview-close";
+    x.textContent = "×";
+    x.title = "清除过滤 (Esc)";
+    x.addEventListener("click", () => setQuickFilter(p, ""));
+    bar.append(k, v, n, x);
+  }
+
   // ---------------- 右侧停靠面板（预览 / 搜索） ----------------
   // 面板打开时工作区让出宽度（--dock-r），左边缘可拖动调宽并记住。参考 OneCommander 的
   // 停靠预览交互，但只是 CSS 布局，没有额外的线程或轮询。
@@ -4193,6 +4274,22 @@
     }
     if (e.key === "Escape" && settingsOpen()) {
       closeSettings();
+      return;
+    }
+    // 快速过滤：可打印字符（空格留给预览）直接进入过滤
+    if (!e.ctrlKey && !e.altKey && !e.metaKey && e.key.length === 1 && e.key !== " " && state.view !== "miller") {
+      e.preventDefault();
+      setQuickFilter(p, (p.filter || "") + e.key);
+      return;
+    }
+    if (p.filter && e.key === "Backspace") {
+      e.preventDefault();
+      setQuickFilter(p, p.filter.slice(0, -1));
+      return;
+    }
+    if (p.filter && e.key === "Escape") {
+      e.preventDefault();
+      setQuickFilter(p, "");
       return;
     }
     if (e.ctrlKey && e.key.toLowerCase() === "l") {

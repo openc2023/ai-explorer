@@ -364,6 +364,7 @@ async fn list_dir(
     limit: Option<usize>,
     sort_key: Option<String>,
     sort_desc: Option<bool>,
+    filter: Option<String>,
 ) -> Result<PageDto, String> {
     let sort = Sort {
         key: match sort_key.as_deref() {
@@ -406,7 +407,8 @@ async fn list_dir(
     let req = ListReq::new(PathBuf::from(path))
         .limit(limit.unwrap_or(500))
         .cursor(cursor)
-        .sort(sort);
+        .sort(sort)
+        .filter(filter);
 
     run_in_pool(state.scheduler.clone(), class, Duration::from_secs(10), move || {
         let cancel = Cancel::new();

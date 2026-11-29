@@ -153,6 +153,29 @@ impl Vfs for LocalFs {
                 }
             };
 
+            // 快速过滤：在排好序的下标上筛名称再分页（每页 O(n) 扫描，10 万项约几毫秒）。
+            if let Some(f) = req.filter.as_deref() {
+                let order: Arc<Vec<usize>> = if is_default_sort(&req.sort) {
+                    Arc::new((0..all.len()).collect())
+                } else {
+                    self.order_for(&req.dir, stamp, &all, req.sort)
+                };
+                let hits: Vec<usize> = order
+                    .iter()
+                    .copied()
+                    .filter(|&i| name_matches(&all[i].name, f))
+                    .collect();
+                let total = hits.len();
+                let offset = req.offset().min(total);
+                let end = offset.saturating_add(req.limit).min(total);
+                return Ok(ListPage {
+                    entries: hits[offset..end].iter().map(|&i| all[i].clone()).collect(),
+                    next: if end < total { Some(end.to_string()) } else { None },
+                    total: Some(total as u64),
+                    truncated,
+                });
+            }
+
             let total = all.len();
             let offset = req.offset().min(total);
             let end = offset.saturating_add(req.limit).min(total);
@@ -359,6 +382,37 @@ fn take_number(it: &mut std::iter::Peekable<std::str::Chars<'_>>) -> (u128, usiz
         it.next();
     }
     (value, len)
+}
+
+
+/// 名称过滤：`filter` 已小写。含 `*` `?` 时整名通配匹配，否则子串匹配。
+fn name_matches(name: &str, filter: &str) -> bool {
+    let name = name.to_lowercase();
+    if !filter.contains(['*', '?']) {
+        return name.contains(filter);
+    }
+    let (t, p) = (name.as_bytes(), filter.as_bytes());
+    let (mut ti, mut pi, mut star, mut mark) = (0, 0, None, 0);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == b'?' || p[pi] == t[ti]) {
+            ti += 1;
+            pi += 1;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star = Some(pi);
+            mark = ti;
+            pi += 1;
+        } else if let Some(sp) = star {
+            pi = sp + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
 #[cfg(test)]

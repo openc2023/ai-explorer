@@ -225,3 +225,36 @@ fn sorted_paging_is_globally_consistent() {
     let expected: Vec<u64> = (1..=60).rev().collect();
     assert_eq!(seen, expected, "跨页排序结果应整体降序且不重不漏");
 }
+
+#[test]
+fn quick_filter_matches_substring_and_wildcard_with_paging() {
+    let s = Scratch::new("filter");
+    for name in ["Report.docx", "report-old.TXT", "notes.md", "main.rs", "Readme.MD"] {
+        s.file(name, 1);
+    }
+    let fs = LocalFs::new();
+    let cancel = Cancel::new();
+    let list = |f: &str, limit: usize, cursor: Option<String>| {
+        block_on(fs.list(
+            ListReq::new(&s.dir).limit(limit).cursor(cursor).filter(Some(f.to_string())),
+            &cancel,
+        ))
+        .unwrap()
+    };
+    let page = list("REPORT", 10, None);
+    assert_eq!(page.total, Some(2));
+    let page = list("*.md", 10, None);
+    let mut names: Vec<_> = page.entries.iter().map(|e| e.name.clone()).collect();
+    names.sort();
+    assert_eq!(names, vec!["Readme.MD".to_string(), "notes.md".to_string()]);
+    // 分页按过滤后的结果计
+    let first = list("e", 2, None);
+    assert_eq!(first.entries.len(), 2);
+    assert!(first.next.is_some());
+    let total = first.total.unwrap();
+    let second = list("e", 10, first.next.clone());
+    assert_eq!(2 + second.entries.len() as u64, total);
+    // 空过滤 = 不过滤
+    let all = block_on(fs.list(ListReq::new(&s.dir).filter(Some("  ".into())), &cancel)).unwrap();
+    assert_eq!(all.total, Some(5));
+}

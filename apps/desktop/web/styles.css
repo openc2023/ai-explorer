@@ -444,11 +444,18 @@ body {
 
 .pane {
   display: grid;
-  grid-template-rows: auto auto 1fr auto;
+  /* 头部 / 列头 / 快速过滤条（可无） / 列表 / 底栏：显式指定行，过滤条出现与否都不打乱布局 */
+  grid-template-rows: auto auto auto 1fr auto;
   min-height: 0;
   min-width: 0;
   border-right: 1px solid var(--line);
 }
+
+.pane > .pane-head { grid-row: 1; }
+.pane > .colhead { grid-row: 2; }
+.pane > .qfilter { grid-row: 3; }
+.pane > .list { grid-row: 4; }
+.pane > .pane-foot { grid-row: 5; }
 
 .pane:last-child {
   border-right: 0;
@@ -2106,4 +2113,33 @@ button:focus-visible,
 .preview,
 .search-panel {
   box-shadow: none;
+}
+
+/* ---------- 快速过滤条 ---------- */
+
+.qfilter {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 10px;
+  background: var(--accent-soft);
+  border-bottom: 1px solid var(--accent-line);
+  font: 12px var(--sans);
+  color: var(--fg-dim);
+}
+
+.qfilter-k {
+  font: 600 11px var(--mono);
+  color: var(--accent);
+}
+
+.qfilter-v {
+  font: 600 13px var(--mono);
+  color: var(--fg);
+}
+
+.qfilter-n {
+  margin-left: auto;
+  font: 11px var(--mono);
+  color: var(--fg-faint);
 }

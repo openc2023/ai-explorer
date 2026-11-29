@@ -34,11 +34,13 @@ pub struct ListReq {
     pub cursor: Option<String>,
     pub limit: usize,
     pub sort: Sort,
+    /// 名称过滤（忽略大小写；含 `*` `?` 时按通配符，否则子串）。`None`/空串为不过滤。
+    pub filter: Option<String>,
 }
 
 impl ListReq {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into(), cursor: None, limit: 500, sort: Sort::default() }
+        Self { dir: dir.into(), cursor: None, limit: 500, sort: Sort::default(), filter: None }
     }
 
     pub fn limit(mut self, n: usize) -> Self {
@@ -48,6 +50,11 @@ impl ListReq {
 
     pub fn sort(mut self, sort: Sort) -> Self {
         self.sort = sort;
+        self
+    }
+
+    pub fn filter(mut self, f: Option<String>) -> Self {
+        self.filter = f.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
         self
     }
 
