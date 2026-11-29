@@ -8,5 +8,6 @@ rust-version.workspace = true
 
 [dependencies]
 vfs = { path = "../vfs" }
+trash = "5"
 
 [dev-dependencies]

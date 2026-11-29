@@ -162,3 +162,7 @@ TH1 已进可执行检查；TH3 目前只做了人工检查，未做量化对比
 | PR2 UTF-8 边界截断（不产生替换符） | ✅ 通过 | 同上：上限 2 字节时只返回 `"a"` |
 | PR3 二进制识别（前 8KB 含 NUL）与截断标记 | ✅ 通过 | 同上 |
 | PR4 空格/Esc 预览交互 | ⚠️ 未实测 | 需 GUI 会话 |
+| O8 删除进回收站（真实 Shell API） | ✅ 通过（手动 `--ignored`） | `cargo test -p ops -- --ignored`：文件消失且进入系统回收站 |
+| O9 永久删除路径（Shift+Delete 走 `remove_entry`） | ✅ 逻辑同 `removes_tree` 测试 | — |
+| PR5 图片 data URL：base64 编码与 mime 判定 | ✅ 通过 | `cargo test -p ai-explorer-desktop`：RFC4648 向量、大小写不敏感 |
+| PR6 图片预览面板 | ⚠️ 未实测 | 需 GUI 会话 |

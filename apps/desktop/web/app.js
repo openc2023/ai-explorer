@@ -182,12 +182,12 @@
     return invoke("move_path", { src, dstDir, conflict });
   }
 
-  async function apiDelete(path) {
+  async function apiDelete(path, permanent = false) {
     if (!isDesktop) {
       await new Promise((r) => setTimeout(r, 40));
       return null;
     }
-    return invoke("delete_path", { path });
+    return invoke("delete_path", { path, permanent });
   }
 
   async function apiRename(path, newName) {
@@ -204,6 +204,27 @@
       return { text: MOCK_PREVIEW, truncated: false, isBinary: false };
     }
     return invoke("read_preview", { path });
+  }
+
+  function mockImageUrl() {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="300">
+      <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#4c8dff"/><stop offset="1" stop-color="#8b5cf6"/>
+      </linearGradient></defs>
+      <rect width="480" height="300" fill="#0b0d10"/>
+      <rect x="24" y="24" width="432" height="252" rx="10" fill="url(#g)" opacity="0.9"/>
+      <text x="240" y="158" font-family="monospace" font-size="22" fill="#fff"
+        text-anchor="middle">IMAGE PREVIEW</text>
+    </svg>`;
+    return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+  }
+
+  async function apiImageDataUrl(path) {
+    if (!isDesktop) {
+      await new Promise((r) => setTimeout(r, 80));
+      return mockImageUrl();
+    }
+    return invoke("read_image_data_url", { path });
   }
 
   // ---------------- 工具 ----------------
@@ -1053,13 +1074,37 @@
     body.textContent = "读取中…";
     box.classList.remove("hidden");
 
+    // 图片走 data URL 内嵌；其余走文本前缀。
+    if (typeOf(entry).cat === "image") {
+      try {
+        const url = await apiImageDataUrl(full);
+        if (previewPath !== full) return;
+        if (!url) {
+          body.textContent = "图片过大或格式不支持内嵌预览（单张上限 8MB，支持 png/jpg/gif/webp/bmp/svg/ico/avif）。";
+          return;
+        }
+        const img = document.createElement("img");
+        img.className = "preview-img";
+        img.src = url;
+        img.alt = entry.name;
+        body.replaceChildren(img);
+      } catch (err) {
+        body.textContent = String(err && err.message ? err.message : err);
+      }
+      return;
+    }
+
     try {
       const r = await apiPreview(full);
       // 期间用户可能已经切走：只渲染仍然是当前目标的结果。
       if (previewPath !== full) return;
-      body.textContent = r.isBinary
+      const text = r.isBinary
         ? "二进制文件，暂不支持文本预览。"
         : r.text + (r.truncated ? "\n\n…（已截断，仅显示前 64KB）" : "");
+      const pre = document.createElement("pre");
+      pre.className = "preview-text";
+      pre.textContent = text;
+      body.replaceChildren(pre);
     } catch (err) {
       body.textContent = String(err && err.message ? err.message : err);
     }
@@ -1113,12 +1158,12 @@
     }
   }
 
-  async function deleteSelected(p) {
+  async function deleteSelected(p, permanent = false) {
     const e = selectedEntry(p);
     if (!e) return;
-    if (!window.confirm(`永久删除「${e.name}」？此操作不可撤销。`)) return;
+    if (permanent && !window.confirm(`永久删除「${e.name}」？无法从回收站恢复。`)) return;
     try {
-      await apiDelete(joinPath(p.path, e.name));
+      await apiDelete(joinPath(p.path, e.name), permanent);
       reloadPane(p);
     } catch (err) {
       fail(p, err);
@@ -1197,7 +1242,7 @@
     }
     if (e.key === "Delete") {
       e.preventDefault();
-      deleteSelected(p);
+      deleteSelected(p, e.shiftKey);
       return;
     }
     if (e.key === " ") {

@@ -27,3 +27,27 @@ pub fn remove_entry(path: &Path, cancel: &Cancel) -> OpsResult<()> {
 
     result.map_err(|e| OpsError::from_io(path, &e))
 }
+
+/// 删除到系统回收站（Windows）。可撤销删除的基础。
+///
+/// 非 Windows 平台暂不支持，显式返回 `Unsupported`，不静默降级成永久删除。
+pub fn remove_to_recycle_bin(path: &Path) -> OpsResult<()> {
+    if path.parent().is_none() {
+        return Err(OpsError::Refused("拒绝删除根目录"));
+    }
+
+    #[cfg(windows)]
+    {
+        trash::delete(path).map_err(|e| OpsError::Io {
+            path: path.to_path_buf(),
+            message: format!("回收站操作失败：{e}"),
+            raw: 0,
+        })
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err(OpsError::Unsupported("回收站（仅 Windows）"))
+    }
+}

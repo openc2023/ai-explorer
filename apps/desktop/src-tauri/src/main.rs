@@ -215,12 +215,17 @@ async fn move_path(
     .map_err(|e| e.to_string())?
 }
 
-/// 永久删除（不进回收站；回收站集成属于平台层，后续补）。
+/// 删除：默认进回收站；`permanent = true` 时永久删除。
 #[tauri::command]
-async fn delete_path(path: String) -> Result<(), String> {
+async fn delete_path(path: String, permanent: Option<bool>) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let cancel = Cancel::new();
-        ops::remove_entry(std::path::Path::new(&path), &cancel).map_err(|e| e.to_string())
+        let p = std::path::Path::new(&path);
+        if permanent.unwrap_or(false) {
+            ops::remove_entry(p, &Cancel::new())
+        } else {
+            ops::remove_to_recycle_bin(p)
+        }
+        .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -241,6 +246,72 @@ async fn rename_path(path: String, new_name: String) -> Result<String, String> {
         }
         std::fs::rename(src, &target).map_err(|e| e.to_string())?;
         Ok(target.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn mime_of(ext: &str) -> Option<&'static str> {
+    match ext.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        "svg" => Some("image/svg+xml"),
+        "ico" => Some("image/x-icon"),
+        "avif" => Some("image/avif"),
+        _ => None,
+    }
+}
+
+/// 手写 base64：避免为一个编码再引一个依赖。
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+
+        out.push(TABLE[(n >> 18) as usize & 63] as char);
+        out.push(TABLE[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// 读取图片并返回 data URL（超过上限或非图片返回 None）。
+#[tauri::command]
+async fn read_image_data_url(
+    path: String,
+    max_bytes: Option<usize>,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let limit = max_bytes.unwrap_or(8 * 1024 * 1024);
+        let p = std::path::Path::new(&path);
+        let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("");
+        let Some(mime) = mime_of(ext) else {
+            return Ok(None);
+        };
+        let meta = std::fs::metadata(p).map_err(|e| e.to_string())?;
+        if meta.len() as usize > limit {
+            return Ok(None);
+        }
+        let bytes = std::fs::read(p).map_err(|e| e.to_string())?;
+        Ok(Some(format!("data:{mime};base64,{}", base64_encode(&bytes))))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -275,8 +346,30 @@ fn main() {
             move_path,
             delete_path,
             rename_path,
-            read_preview
+            read_preview,
+            read_image_data_url
         ])
         .run(tauri::generate_context!())
         .expect("failed to run AI Explorer");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_matches_rfc4648_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"M"), "TQ==");
+        assert_eq!(base64_encode(b"Ma"), "TWE=");
+        assert_eq!(base64_encode(b"Man"), "TWFu");
+        assert_eq!(base64_encode(b"hello world"), "aGVsbG8gd29ybGQ=");
+    }
+
+    #[test]
+    fn mime_lookup_is_case_insensitive() {
+        assert_eq!(mime_of("PNG"), Some("image/png"));
+        assert_eq!(mime_of("jpeg"), Some("image/jpeg"));
+        assert_eq!(mime_of("exr"), None, "EXR 暂不支持浏览器内解码");
+    }
 }
