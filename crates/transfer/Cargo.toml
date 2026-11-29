@@ -11,3 +11,6 @@ task = { path = "../task" }
 sha2 = "0.10"
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

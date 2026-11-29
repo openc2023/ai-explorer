@@ -8,7 +8,7 @@
 cd C:\Users\USER\Downloads\esp32\ai-explorer
 $env:CARGO_HOME = "$PWD\.toolchain\cargo"; $env:PATH = "$env:CARGO_HOME\bin;$env:PATH"
 $env:TEMP = "$PWD\tmp"; $env:TMP = $env:TEMP
-cargo test            # 100 passed / 0 failed / 4 ignored
+cargo test            # 107 passed / 0 failed / 4 ignored
 ```
 
 | 关注点 | 覆盖 | 位置 |
@@ -28,13 +28,17 @@ cargo test            # 100 passed / 0 failed / 4 ignored
 | 路径分类 | UNC / `\\?\UNC` / 映射网络盘 / 可移动盘 → 远程池；固定盘、光驱、设备路径、相对路径 → 本地池 | `platform` 单元 8 例 + 桌面壳 1 例 |
 | 传输引擎 | 进度、取消无残留、冲突改名、覆盖失败保留原目标、SHA-256 校验、先校验临时文件再原子替换 | `transfer/tests/transfer.rs`（7 例） |
 | 源句柄保护 | `FILE_SHARE_READ` 持有期间禁止写入/按路径删除；同一句柄校验 + 删除；独占源失败时源与旧目标均保留 | `transfer/src/source.rs` 单元 2 例 + `transfer/tests/*` 2 例 |
+| 磁盘/写入故障 | 注入中途写满、`sync_all` 失败、临时文件创建失败：均保留源与旧目标、清理临时文件 | `transfer/src/lib.rs` 单元 3 例 |
+| 暂停/恢复 | 暂停期间不提交目标；恢复后完整复制并通过校验 | `transfer/src/lib.rs` 单元 1 例 |
 | 目录树传输 | 嵌套目录、拒绝目标在源内、冲突改名、链接/联接点跳过 | `transfer/tests/tree.rs`（4 例） |
 | 断点续传 | 源 size/mtime 不变则跳过；变化则重传 | 同上（续传用例） |
-| 目录移动两阶段 | 复制校验后删源；复制失败保留源；崩溃后按记录恢复；目标被篡改阻断删源；目标缺失阻断；源已删时恢复幂等 | `transfer/tests/move.rs`（15 例） |
+| 目录移动两阶段 | 复制校验后删源；复制失败保留源；崩溃后按记录恢复；目标被篡改阻断删源；目标缺失阻断；源已删时恢复幂等 | `transfer/tests/move.rs`（18 例） |
+| 强杀恢复 | 子进程 `TerminateProcess` 后，日志可能停在复制途中或删源前；恢复重新扫描源目录补齐剩余文件并完成删源 | `move_probe` 二进制 + `transfer/tests/move.rs`（强杀、中断续复制各 1 例） |
+| 日志损坏 | 非法 JSON、真实日志截断均拒绝恢复，源与已复制目标不破坏 | `transfer/tests/move.rs`（2 例） |
 | 回收站官方接口 | 探针门控：探针失败返回 Unavailable，由调用方回退 | `winrecycle` 2 单元 + 3 ignored 端到端 |
 | 内存增长 | 目录缓存 LRU 12、单目录上限 20 万 | `vfs` 常量 + 代码审查（**未实测 RSS**） |
 
-**尚未自动化**：远程断开（SMB/SFTP 还没实现）、多窗口（GUI）、真实系统回收站写入（受限会话无法写 `$Recycle.Bin`）。路径分类的真实映射网络盘/U 盘需在用户桌面环境挂载后验证；分类逻辑本身用注入的驱动器类型覆盖了 `DRIVE_REMOTE`/`DRIVE_REMOVABLE`。
+**尚未自动化**：远程断开（SMB/SFTP 还没实现）、多窗口（GUI）、真实系统回收站写入（受限会话无法写 `$Recycle.Bin`）。路径分类的真实映射网络盘/U 盘需在用户桌面环境挂载后验证；分类逻辑本身用注入的驱动器类型覆盖了 `DRIVE_REMOTE`/`DRIVE_REMOVABLE`。磁盘满用注入写入器模拟，未在真实满盘卷上跑；断电/蓝屏恢复未覆盖（只覆盖进程被 `TerminateProcess` 强杀）。
 
 ## 二、人工清单（一次跑完，不必每个功能都找我）
 

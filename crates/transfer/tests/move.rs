@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use task::{Cancel, Config, Scheduler};
 use transfer::{
-    finish_move, move_copy_phase, move_tree, resume_move, Control, MoveSpec,
+    finish_move, move_copy_phase, move_tree, resume_move, Control, MoveJournal, MoveSpec,
 };
 
 fn scratch(tag: &str) -> PathBuf {
@@ -337,6 +337,124 @@ fn resume_treats_already_deleted_source_as_done() {
     assert!(!src.exists(), "恢复后源目录应清理");
     assert_eq!(fs::read(dst.join("a.txt")).unwrap(), b"alpha");
     assert_eq!(fs::read(dst.join("sub/b.txt")).unwrap(), b"beta");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// 强杀恢复：子进程复制到一半（或复制完成后）被父进程 `TerminateProcess`，
+/// 不执行任何清理；父进程必须能凭日志恢复出完整目标并删源。
+#[test]
+fn resume_after_hard_kill_completes_move() {
+    let dir = scratch("hardkill");
+    let (src, dst) = tree(&dir);
+
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_move_probe"))
+        .arg(&src)
+        .arg(&dst)
+        .arg("--wait-for-kill")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("启动 move_probe");
+
+    // 等日志出现（第一个文件完成后就会写），再强杀；命中的可能是复制途中或删源前。
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut journal = None;
+    while Instant::now() < deadline {
+        journal = fs::read_dir(&dst).ok().and_then(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .find(|p| {
+                    p.file_name()
+                        .map(|n| n.to_string_lossy().starts_with(".ae-move-"))
+                        .unwrap_or(false)
+                })
+        });
+        if journal.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let journal = match journal {
+        Some(j) => j,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("子进程未写出移动日志");
+        }
+    };
+
+    child.kill().expect("TerminateProcess 应成功");
+    let status = child.wait().expect("等待子进程退出");
+    assert!(!status.success(), "子进程应被强制终止：{status:?}");
+
+    assert!(src.exists(), "强杀后源仍在（复制阶段不删源）");
+    resume_move(&journal, &Cancel::new(), &Control::default()).expect("强杀后应能恢复");
+
+    assert!(!src.exists(), "恢复后源应删除");
+    assert_eq!(fs::read(dst.join("a.txt")).unwrap(), b"alpha");
+    assert_eq!(fs::read(dst.join("sub/b.txt")).unwrap(), b"beta");
+    assert!(!journal.exists(), "恢复后日志应清理");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// 复制途中被强杀：日志只有已完成的文件，剩下的源文件必须由恢复流程
+/// 重新扫描出来继续复制（否则会"恢复成功"但丢文件），残留临时文件要被覆盖。
+#[test]
+fn resume_after_interrupted_copy_finishes_remaining_files() {
+    let dir = scratch("interrupted");
+    let (src, dst) = tree(&dir);
+
+    let path = move_copy_phase(
+        &spec(&src, &dst, true),
+        &Cancel::new(),
+        &Control::default(),
+        |_, _| {},
+    )
+    .unwrap();
+
+    // 退回成"只复制完 a.txt 就被强杀"的状态。
+    let mut journal: MoveJournal =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    journal.phase = "copy".into();
+    journal.entries.retain(|e| e.rel == "a.txt");
+    fs::remove_file(dst.join("sub/b.txt")).unwrap();
+    fs::write(dst.join("sub/b.txt.ae-part"), b"broken").unwrap();
+    fs::write(&path, serde_json::to_string(&journal).unwrap()).unwrap();
+
+    resume_move(&path, &Cancel::new(), &Control::default()).expect("中断后应恢复");
+
+    assert!(!src.exists(), "恢复后源应删除");
+    assert_eq!(fs::read(dst.join("a.txt")).unwrap(), b"alpha");
+    assert_eq!(fs::read(dst.join("sub/b.txt")).unwrap(), b"beta");
+    assert!(
+        !dst.join("sub/b.txt.ae-part").exists(),
+        "残留临时文件应被清理"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// 日志写坏（截断）时必须拒绝恢复，且源与已复制的目标都不能被破坏。
+#[test]
+fn truncated_journal_blocks_resume_and_keeps_sources() {
+    let dir = scratch("truncated");
+    let (src, dst) = tree(&dir);
+    let path = move_copy_phase(
+        &spec(&src, &dst, true),
+        &Cancel::new(),
+        &Control::default(),
+        |_, _| {},
+    )
+    .unwrap();
+
+    let bytes = fs::read(&path).unwrap();
+    fs::write(&path, &bytes[..bytes.len().min(32)]).unwrap();
+
+    let err = resume_move(&path, &Cancel::new(), &Control::default()).unwrap_err();
+    assert!(err.contains("解析") || err.contains("读取"), "实际错误：{err}");
+
+    assert!(src.join("a.txt").exists(), "日志损坏时不得删除源");
+    assert!(src.join("sub/b.txt").exists());
+    assert_eq!(fs::read(dst.join("a.txt")).unwrap(), b"alpha");
     let _ = fs::remove_dir_all(&dir);
 }
 

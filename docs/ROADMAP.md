@@ -58,7 +58,8 @@
 | **统一任务调度**（`crates/task`）：资源类隔离池、交互优先、按类队列上限、worker 空闲超时回收与 submit 补建、全局并发预算、排队取消、进度通道、超时不强杀（遗弃记账）、饱和快速失败 | ✅ 12 测试；`LocalIo` 命令经 `run_in_pool` 接入；远程/预览/索引/插件池尚无产品调用 |
 | **路径分类与池隔离**（`crates/platform`）：UNC / `\\?\UNC` / `DRIVE_REMOTE`（映射网络盘）/ `DRIVE_REMOVABLE`（U 盘）→ `RemoteIo`，固定盘/光驱/设备路径/相对路径 → `LocalIo` | ✅ 9 测试（platform 8 + 桌面 1）；`list_dir` 已按类提交，真实网络盘与慢速 U 盘需桌面环境实测 |
 | **传输引擎**（`crates/transfer`）：单文件/目录树传输、进度事件、暂停/恢复、取消无残留、Skip/Overwrite/Rename、SHA-256、`.part` 临时文件、覆盖时先校验临时文件再原子替换 | ✅ 28 测试；已接 Tauri 传输命令；远程 provider 未接 |
-| **Windows 句柄保护**：`CreateFileW` 以 `FILE_SHARE_READ` 打开源并申请 `DELETE`；复制、SHA-256 复核、删除（`FILE_DISPOSITION_INFO`）都走同一句柄；打不开/删不掉时源与旧目标都保留 | ✅ 2 单元 + 3 集成测试（独占源、日志幂等）；真实杀进程窗口留待故障测试阶段 |
+| **Windows 句柄保护**：`CreateFileW` 以 `FILE_SHARE_READ` 打开源并申请 `DELETE`；复制、SHA-256 复核、删除（`FILE_DISPOSITION_INFO`）都走同一句柄；打不开/删不掉时源与旧目标都保留 | ✅ 2 单元 + 3 集成测试（独占源、日志幂等） |
+| **故障注入与恢复**：注入写满/落盘失败/临时文件创建失败；暂停后不提交目标、恢复后完成；`TerminateProcess` 强杀后 `resume_move`；日志截断拒绝恢复 | ✅ 7 测试（4 注入 + 日志损坏 + 强杀 + 中断续复制）；真实磁盘满与断电未做 |
 | **回收站改官方接口**：`IFileOperation` + 探针门控；探针失败返回 `Unavailable` 并回退私有回收区 | ✅ 2 单元测试；真实写入仍需普通桌面验证 |
 
 ## M2 · 远程统一管理

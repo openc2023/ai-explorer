@@ -8,7 +8,7 @@
 //! - 远程（SMB/SFTP）后续实现同一 `Spec`/`Event`，这里先打通本地到本地。
 
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
@@ -467,6 +467,17 @@ fn simple_part_path(target: &Path) -> PathBuf {
 ///
 /// `verify = true` 时返回复制期间从源句柄算出的 SHA-256（移动日志用它记录
 /// 源指纹，避免复制完成后按路径重开、读到另一个文件）。
+/// 临时文件写入器。生产路径是 `File`；单元测试可注入中途失败的实现来模拟磁盘满。
+trait PartWriter: Write {
+    fn sync_all(&mut self) -> io::Result<()>;
+}
+
+impl PartWriter for File {
+    fn sync_all(&mut self) -> io::Result<()> {
+        File::sync_all(self)
+    }
+}
+
 fn copy_open_source(
     source: &mut SourceFile,
     expected_len: u64,
@@ -475,13 +486,37 @@ fn copy_open_source(
     verify: bool,
     cancel: &Cancel,
     control: &Control,
+    on_bytes: impl FnMut(u64),
+) -> Result<Option<[u8; 32]>, String> {
+    let writer = File::create(part).map_err(|e| format!("创建临时文件：{e}"))?;
+    copy_open_source_with(
+        source,
+        expected_len,
+        part,
+        target,
+        verify,
+        cancel,
+        control,
+        Box::new(writer),
+        on_bytes,
+    )
+}
+
+fn copy_open_source_with(
+    source: &mut SourceFile,
+    expected_len: u64,
+    part: &Path,
+    target: &Path,
+    verify: bool,
+    cancel: &Cancel,
+    control: &Control,
+    mut writer: Box<dyn PartWriter>,
     mut on_bytes: impl FnMut(u64),
 ) -> Result<Option<[u8; 32]>, String> {
     source
         .rewind()
         .map_err(|e| format!("定位源文件：{e}"))?;
 
-    let mut writer = File::create(part).map_err(|e| format!("创建临时文件：{e}"))?;
     let mut buf = vec![0u8; CHUNK];
     let mut hasher = Sha256::new();
     let mut done: u64 = 0;
@@ -1011,32 +1046,71 @@ pub fn resume_move(
     let dst_root = PathBuf::from(&journal.dst_root);
 
     // 复制阶段未完成：在原日志上继续，绝不生成新 task_id。
+    //
+    // 日志是「每复制完一个文件追加一条」，强杀时只记录已完成的项。因此不能只遍历
+    // 日志，必须重新扫描源目录：日志里的项用于跳过已完成文件，扫描结果补上
+    // 崩溃前还没轮到复制的文件。复制阶段尚未开始删源，源目录仍然是完整的。
     if journal.phase == "copy" {
-        for i in 0..journal.entries.len() {
-            if journal.entries[i].copied && journal.entries[i].verified {
-                continue;
+        if !src_root.is_dir() {
+            return Err(format!(
+                "复制阶段日志存在但源目录不可用，无法恢复：{}",
+                src_root.display()
+            ));
+        }
+
+        let (files, skipped) = collect_files(&src_root)?;
+        for s in skipped {
+            if !journal.skipped.contains(&s) {
+                journal.skipped.push(s);
             }
+        }
+
+        for (rel, size, mtime) in files {
             if cancel.is_cancelled() {
                 return Err("cancelled".into());
             }
-
-            let rel = journal.entries[i].rel.replace('/', "\\");
+            let rel_key = rel.to_string_lossy().replace('\\', "/");
             let src = src_root.join(&rel);
             let target = dst_root.join(&rel);
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).map_err(|e| format!("创建子目录：{e}"))?;
             }
 
+            let already_done = journal
+                .entries
+                .iter()
+                .find(|e| e.rel == rel_key)
+                .map(|e| {
+                    e.copied
+                        && e.verified
+                        && e.size == size
+                        && target.exists()
+                        && fs::metadata(&target)
+                            .map(|m| m.len() == size)
+                            .unwrap_or(false)
+                })
+                .unwrap_or(false);
+            if already_done {
+                continue;
+            }
+
             let hash = copy_file_to(&src, &target, true, cancel, control, |_| {})?
                 .ok_or_else(|| format!("恢复复制未返回源指纹：{}", target.display()))?;
             let meta = fs::metadata(&target).map_err(|e| format!("读取目标：{e}"))?;
-            if meta.len() != journal.entries[i].size {
+            if meta.len() != size {
                 return Err(format!("目标大小不一致：{}", target.display()));
             }
 
-            journal.entries[i].copied = true;
-            journal.entries[i].verified = true;
-            journal.entries[i].src_sha = Some(hex(&hash));
+            journal.entries.retain(|e| e.rel != rel_key);
+            journal.entries.push(MoveEntry {
+                rel: rel_key,
+                size,
+                mtime_ms: mtime,
+                src_sha: Some(hex(&hash)),
+                copied: true,
+                verified: true,
+                deleted: false,
+            });
             save_move_journal(journal_path, &journal)?;
         }
 
@@ -1143,4 +1217,199 @@ fn move_file_once(
         .delete()
         .map_err(|e| format!("删除源文件失败：{e}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod fault_tests {
+    use super::*;
+    use std::time::UNIX_EPOCH;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ae-transfer-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// 中途失败/落盘失败的临时文件写入器，用来注入磁盘故障。
+    struct FailingWriter {
+        file: File,
+        written: u64,
+        fail_after: u64,
+        fail_sync: bool,
+    }
+
+    impl Write for FailingWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.written + buf.len() as u64 > self.fail_after {
+                return Err(io::Error::new(io::ErrorKind::Other, "磁盘已满（注入）"));
+            }
+            let n = self.file.write(buf)?;
+            self.written += n as u64;
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.file.flush()
+        }
+    }
+
+    impl PartWriter for FailingWriter {
+        fn sync_all(&mut self) -> io::Result<()> {
+            if self.fail_sync {
+                Err(io::Error::new(io::ErrorKind::Other, "落盘失败（注入）"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn injected_disk_full_keeps_source_and_old_target() {
+        let dir = scratch("diskfull");
+        let src = dir.join("src.bin");
+        let payload = vec![3u8; 1024 * 1024];
+        fs::write(&src, &payload).unwrap();
+        let target = dir.join("out.bin");
+        fs::write(&target, b"old-target").unwrap();
+
+        let part = simple_part_path(&target);
+        let mut source = SourceFile::open_read(&src).unwrap();
+        let part_file = File::create(&part).unwrap();
+        let writer = FailingWriter {
+            file: part_file,
+            written: 0,
+            fail_after: 400 * 1024,
+            fail_sync: false,
+        };
+
+        let err = copy_open_source_with(
+            &mut source,
+            payload.len() as u64,
+            &part,
+            &target,
+            true,
+            &Cancel::new(),
+            &Control::default(),
+            Box::new(writer),
+            |_| {},
+        )
+        .unwrap_err();
+
+        assert!(err.contains("写入失败"), "实际错误：{err}");
+        assert_eq!(
+            fs::read(&target).unwrap(),
+            b"old-target",
+            "写盘失败不得替换旧目标"
+        );
+        assert_eq!(fs::read(&src).unwrap(), payload, "源必须完整保留");
+        assert!(!part.exists(), "失败后临时文件应清理");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn injected_sync_failure_keeps_old_target() {
+        let dir = scratch("syncfail");
+        let src = dir.join("src.bin");
+        fs::write(&src, vec![4u8; 256 * 1024]).unwrap();
+        let target = dir.join("out.bin");
+        fs::write(&target, b"old-target").unwrap();
+
+        let part = simple_part_path(&target);
+        let mut source = SourceFile::open_read(&src).unwrap();
+        let part_file = File::create(&part).unwrap();
+        let writer = FailingWriter {
+            file: part_file,
+            written: 0,
+            fail_after: u64::MAX,
+            fail_sync: true,
+        };
+
+        let err = copy_open_source_with(
+            &mut source,
+            256 * 1024,
+            &part,
+            &target,
+            true,
+            &Cancel::new(),
+            &Control::default(),
+            Box::new(writer),
+            |_| {},
+        )
+        .unwrap_err();
+
+        assert!(err.contains("落盘失败"), "实际错误：{err}");
+        assert_eq!(fs::read(&target).unwrap(), b"old-target");
+        assert!(!part.exists(), "落盘失败后临时文件应清理");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn part_create_failure_keeps_old_target() {
+        let dir = scratch("partfail");
+        let src = dir.join("src.bin");
+        let payload = vec![6u8; 128 * 1024];
+        fs::write(&src, &payload).unwrap();
+        let target = dir.join("out.bin");
+        fs::write(&target, b"old-target").unwrap();
+
+        // 用同名目录占住临时文件路径，模拟"磁盘/目录不可写"导致 File::create 失败。
+        let part = simple_part_path(&target);
+        fs::create_dir(&part).unwrap();
+
+        let mut source = SourceFile::open_read(&src).unwrap();
+        let err = copy_open_source(
+            &mut source,
+            payload.len() as u64,
+            &part,
+            &target,
+            true,
+            &Cancel::new(),
+            &Control::default(),
+            |_| {},
+        )
+        .unwrap_err();
+
+        assert!(err.contains("创建临时文件"), "实际错误：{err}");
+        assert_eq!(fs::read(&target).unwrap(), b"old-target");
+        assert_eq!(fs::read(&src).unwrap(), payload);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pause_blocks_commit_until_resume() {
+        let dir = scratch("pause");
+        let src = dir.join("big.bin");
+        let payload = vec![5u8; 2 * 1024 * 1024];
+        fs::write(&src, &payload).unwrap();
+        let target = dir.join("out.bin");
+
+        let control = Control::default();
+        control.pause();
+        let cancel = Cancel::new();
+        let control2 = control.clone();
+        let cancel2 = cancel.clone();
+        let src2 = src.clone();
+        let target2 = target.clone();
+
+        let worker = std::thread::spawn(move || {
+            copy_file_to(&src2, &target2, true, &cancel2, &control2, |_| {})
+        });
+
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(!target.exists(), "暂停期间不得提交目标");
+        assert!(!worker.is_finished(), "暂停期间复制线程不应结束");
+
+        control.resume();
+        let hash = worker.join().expect("worker panic").expect("恢复后应完成");
+        assert!(hash.is_some(), "校验模式应返回源指纹");
+        assert_eq!(fs::read(&target).unwrap(), payload, "恢复后内容应完整");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
