@@ -2143,3 +2143,50 @@ button:focus-visible,
   font: 11px var(--mono);
   color: var(--fg-faint);
 }
+
+/* ---------- 盘符容量条 ---------- */
+
+.place.has-drive-bar {
+  flex-wrap: wrap;
+  row-gap: 3px;
+}
+
+.drive-free {
+  margin-left: auto;
+  font: 10.5px var(--mono);
+  color: var(--fg-faint);
+}
+
+.drive-bar {
+  flex-basis: 100%;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--panel-3);
+  overflow: hidden;
+}
+
+.drive-bar i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  opacity: 0.75;
+}
+
+.drive-bar.full i {
+  background: var(--danger);
+}
+
+/* ---------- 修改时间新旧着色 ---------- */
+
+.row .mtime.age-hour {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.row .mtime.age-day {
+  color: var(--t-config);
+}
+
+.row .mtime.age-week {
+  color: var(--fg);
+}

@@ -308,6 +308,9 @@ struct PlaceDto {
     name: String,
     path: String,
     kind: &'static str,
+    /// 盘符容量（仅本地固定盘/可移动盘；网络盘不查，避免阻塞）。
+    free: Option<u64>,
+    total: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -439,7 +442,7 @@ async fn list_dir(
 fn places() -> Vec<PlaceDto> {
     let mut out = Vec::new();
     let mut push = |name: &str, path: String, kind: &'static str| {
-        out.push(PlaceDto { name: name.to_string(), path, kind });
+        out.push(PlaceDto { name: name.to_string(), path, kind, free: None, total: None });
     };
 
     if let Ok(home) = std::env::var("USERPROFILE") {
@@ -457,11 +460,30 @@ fn places() -> Vec<PlaceDto> {
         }
     }
 
+    // 先用 GetDriveType 判断（瞬时），不再对每个盘做 metadata：断开的网络盘会卡好几秒。
     for letter in b'C'..=b'Z' {
         let root = format!("{}:\\", letter as char);
-        if std::fs::metadata(&root).is_ok() {
-            push(&format!("{}:", letter as char), root, "drive");
+        let kind = platform::drive_kind(&root).unwrap_or(0);
+        if kind <= 1 {
+            continue; // 未知 / 不存在
         }
+        let label = format!("{}:", letter as char);
+        let (free, total) = if matches!(kind, 2 | 3 | 6) {
+            platform::disk_space(&root).map(|(f, t)| (Some(f), Some(t))).unwrap_or((None, None))
+        } else {
+            (None, None)
+        };
+        // 可移动盘/光驱无介质时没有容量，跳过；网络盘照常列出（不探测）。
+        if matches!(kind, 2 | 5) && total.is_none() {
+            continue;
+        }
+        out.push(PlaceDto {
+            name: label,
+            path: root,
+            kind: if kind == 4 { "network" } else { "drive" },
+            free,
+            total,
+        });
     }
 
     out
@@ -1615,6 +1637,31 @@ fn settings_set_folder_mode(state: State<'_, AppState>, mode: String) -> Result<
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     shell::folder_handler::set_mode(&mode, &exe).map_err(|e| e.to_string())?;
     settings_of(&state)
+}
+
+/// 在目录中打开终端：优先 Windows Terminal（wt.exe），没有则 PowerShell。进程完全分离，不等待。
+#[tauri::command(async)]
+fn open_terminal(path: String) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const DETACHED: u32 = 0x0000_0008 | 0x0000_0200; // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    let dir = PathBuf::from(&path);
+    if !dir.is_dir() {
+        return Err("目录不存在".into());
+    }
+    let wt = std::process::Command::new("wt.exe")
+        .args(["-d", &path])
+        .creation_flags(DETACHED)
+        .spawn();
+    if wt.is_ok() {
+        return Ok(());
+    }
+    std::process::Command::new("powershell.exe")
+        .args(["-NoExit", "-NoLogo"])
+        .current_dir(&dir)
+        .creation_flags(0x0000_0010) // CREATE_NEW_CONSOLE
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("打开终端失败：{e}"))
 }
 
 /// 在资源管理器中打开数据目录（config / cache）。
@@ -2841,6 +2888,7 @@ fn main() {
             settings_set_autostart,
             settings_set_folder_mode,
             take_open_requests,
+            open_terminal,
             open_data_dir,
             mft_status,
             mft_build,

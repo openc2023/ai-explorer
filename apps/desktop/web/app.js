@@ -183,7 +183,8 @@
         { name: "主目录", path: "C:\\Users\\USER", kind: "home" },
         { name: "下载", path: "C:\\Users\\USER\\Downloads", kind: "folder" },
         { name: "桌面", path: "C:\\Users\\USER\\Desktop", kind: "folder" },
-        { name: "C:", path: "C:\\", kind: "drive" },
+        { name: "C:", path: "C:\\", kind: "drive", free: 182e9, total: 512e9 },
+        { name: "D:", path: "D:\\", kind: "drive", free: 40e9, total: 1000e9 },
       ];
     }
     return invoke("places");
@@ -765,9 +766,24 @@
     box.innerHTML = "";
     for (const place of places) {
       const glyph =
-        place.kind === "drive" ? "▤" : place.kind === "home" ? "⌂" : "▸";
+        place.kind === "drive" ? "▤" : place.kind === "network" ? "⇄" : place.kind === "home" ? "⌂" : "▸";
       const el = placeElement(place.name, place.path, glyph, place.path === cur);
       el.addEventListener("click", () => navigate(place.path));
+      if (place.total) {
+        // 盘符容量条：已用比例，超过 90% 变警示色；悬停看具体数字。
+        const used = 1 - place.free / place.total;
+        const bar = document.createElement("span");
+        bar.className = "drive-bar" + (used > 0.9 ? " full" : "");
+        const fill = document.createElement("i");
+        fill.style.width = `${(used * 100).toFixed(1)}%`;
+        bar.appendChild(fill);
+        const meta = document.createElement("span");
+        meta.className = "drive-free";
+        meta.textContent = `${fmtSize(place.free)} 可用`;
+        el.title = `${place.path}\n可用 ${fmtSize(place.free)} / 共 ${fmtSize(place.total)}（已用 ${(used * 100).toFixed(0)}%）`;
+        el.classList.add("has-drive-bar");
+        el.append(meta, bar);
+      }
       box.appendChild(el);
     }
   }
@@ -1571,6 +1587,11 @@
       el.title = entry.name;
     } else if (k === "mtime") {
       el.textContent = fmtTime(entry.mtimeMs);
+      // 按修改时间上色：1 小时内 / 今天 / 一周内，越新越醒目（一眼看出刚改过的文件）。
+      const age = Date.now() - (entry.mtimeMs || 0);
+      if (entry.mtimeMs && age < 3600e3) el.classList.add("age-hour");
+      else if (entry.mtimeMs && age < 86400e3) el.classList.add("age-day");
+      else if (entry.mtimeMs && age < 7 * 86400e3) el.classList.add("age-week");
     } else if (k === "size") {
       el.textContent = entry.kind === "dir" ? "" : fmtSize(entry.size);
       if (entry.kind !== "dir" && entry.size != null) el.title = `${entry.size.toLocaleString()} 字节`;
@@ -3350,8 +3371,17 @@
     }
   }
 
+  function openTerminalHere(path) {
+    if (!isDesktop) {
+      flash("浏览器预览模式不能打开终端");
+      return;
+    }
+    invoke("open_terminal", { path }).catch((err) => flash(`打开终端：${err && err.message ? err.message : err}`));
+  }
+
   function showBlankMenu(p, x, y) {
     showContextMenu(x, y, [
+      { label: "在此打开终端", hint: "Ctrl+`", action: () => openTerminalHere(p.path) },
       { label: "新建文件夹", action: () => newFolder(p) },
       { label: "粘贴", action: () => pasteInto(p) },
       { label: "全选", action: () => selectAll(p) },
@@ -3399,6 +3429,8 @@
       ["Ctrl+\\ / Tab", "双栏 / 切换焦点"],
       ["Ctrl+M", "列表 / 多列视图"],
       ["Ctrl+K / Ctrl+Shift+P", "命令面板：命令、收藏、最近、路径"],
+      ["直接打字", "快速过滤当前文件夹（Esc 清除）"],
+      ["Ctrl+`", "在当前文件夹打开终端"],
       ["Ctrl+Alt+E", "全局唤出窗口（任意程序中）"],
       ["Ctrl+Shift+F", "全盘秒搜（MFT 索引）"],
       ["Shift+右键", "系统右键菜单（含第三方扩展）"],
@@ -3943,6 +3975,8 @@
       cmd("收藏当前文件夹", "Ctrl+D", () => toggleFavorite(activePath(), baseName(activePath()), "dir")),
       cmd("复制当前路径", "", () => copyText(activePath())),
       cmd("在资源管理器中打开当前文件夹", "", () => apiReveal(activePath()).catch(() => {})),
+      cmd("在此打开终端", "Ctrl+`", () => openTerminalHere(activePath())),
+      cmd("快速过滤当前文件夹", "直接打字", () => flash("在列表中直接输入文字即可过滤，Esc 清除")),
       cmd("撤销", "Ctrl+Z", () => undoLast()),
       cmd("快速预览", "Space", () => togglePreview()),
       cmd("系统右键菜单（选中项）", "Shift+右键", () => openSystemMenu(p, true)),
@@ -4295,6 +4329,11 @@
     if (e.ctrlKey && e.key.toLowerCase() === "l") {
       e.preventDefault();
       if (p.openPathEditor) p.openPathEditor();
+      return;
+    }
+    if (e.ctrlKey && (e.key === "`" || e.code === "Backquote")) {
+      e.preventDefault();
+      openTerminalHere(activePath());
       return;
     }
     if (e.ctrlKey && e.key.toLowerCase() === "z") {

@@ -128,6 +128,25 @@ mod platform {
         let ty = unsafe { GetDriveTypeW(wide.as_ptr()) };
         Some(ty)
     }
+
+    /// `GetDiskFreeSpaceExW`：(可用字节, 总字节)。只应对本地盘调用（网络盘可能阻塞）。
+    pub fn disk_space(root: &str) -> Option<(u64, u64)> {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetDiskFreeSpaceExW(
+                dir: *const u16,
+                free_to_caller: *mut u64,
+                total: *mut u64,
+                total_free: *mut u64,
+            ) -> i32;
+        }
+        let mut wide: Vec<u16> = root.encode_utf16().collect();
+        wide.push(0);
+        let (mut free, mut total, mut total_free) = (0u64, 0u64, 0u64);
+        // SAFETY: 三个输出指针都指向本函数栈上的 u64。
+        let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, &mut total_free) };
+        (ok != 0 && total > 0).then_some((free, total))
+    }
 }
 
 #[cfg(not(windows))]
@@ -135,6 +154,19 @@ mod platform {
     pub fn drive_type(_root: &str) -> Option<u32> {
         None
     }
+    pub fn disk_space(_root: &str) -> Option<(u64, u64)> {
+        None
+    }
+}
+
+/// 卷的 (可用字节, 总字节)。调用方应先确认是本地盘。
+pub fn disk_space(root: &str) -> Option<(u64, u64)> {
+    platform::disk_space(root)
+}
+
+/// `GetDriveTypeW` 原始值：0 未知、1 无根目录、2 可移动、3 固定、4 网络、5 光驱、6 内存盘。
+pub fn drive_kind(root: &str) -> Option<u32> {
+    platform::drive_type(root)
 }
 
 #[cfg(test)]
