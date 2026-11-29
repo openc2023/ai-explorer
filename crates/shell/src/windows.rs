@@ -193,25 +193,39 @@ pub fn write_clipboard_files_effect(paths: &[PathBuf], moving: bool) -> Result<(
 // ---------------- 默认程序打开 ----------------
 
 pub fn open_path(path: &Path) -> Result<(), ShellError> {
+    // ShellExecute 会加载文件关联的外壳扩展，可能很慢甚至挂住：放到独立 STA 线程，
+    // 最多等 3 秒拿结果，超时就当作已在后台启动，绝不拖住调用方。
     let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
     wide.push(0);
-    let result = unsafe {
-        ShellExecuteW(
-            None,
-            PCWSTR::null(),
-            PCWSTR(wide.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    if (result.0 as isize) <= 32 {
-        Err(ShellError::Os(format!(
-            "打开文件失败（ShellExecute 返回 {}）",
-            result.0 as isize
-        )))
-    } else {
-        Ok(())
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("shell-open".into())
+        .spawn(move || {
+            unsafe {
+                let _ = windows::Win32::System::Com::CoInitializeEx(
+                    None,
+                    windows::Win32::System::Com::COINIT_APARTMENTTHREADED
+                        | windows::Win32::System::Com::COINIT_DISABLE_OLE1DDE,
+                );
+            }
+            let result = unsafe {
+                ShellExecuteW(
+                    None,
+                    PCWSTR::null(),
+                    PCWSTR(wide.as_ptr()),
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    SW_SHOWNORMAL,
+                )
+            };
+            let _ = tx.send(result.0 as isize);
+        })
+        .map_err(|e| ShellError::Os(format!("启动打开线程失败：{e}")))?;
+    match rx.recv_timeout(Duration::from_secs(3)) {
+        Ok(code) if code <= 32 => Err(ShellError::Os(format!(
+            "打开文件失败（ShellExecute 返回 {code}）"
+        ))),
+        _ => Ok(()),
     }
 }
 

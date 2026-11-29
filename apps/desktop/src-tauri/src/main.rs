@@ -230,12 +230,14 @@ fn plugin_scope() -> PathBuf {
         .unwrap_or_else(|_| std::env::temp_dir())
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn plugins_list(state: State<'_, AppState>) -> Vec<PluginView> {
     state.plugins.lock().map(|h| h.list()).unwrap_or_default()
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn plugin_set_enabled(state: State<'_, AppState>, id: String, enabled: bool) -> Result<(), String> {
     state
         .plugins
@@ -245,7 +247,8 @@ fn plugin_set_enabled(state: State<'_, AppState>, id: String, enabled: bool) -> 
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn plugin_invoke(
     state: State<'_, AppState>,
     id: String,
@@ -407,7 +410,8 @@ async fn list_dir(
     .await
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn places() -> Vec<PlaceDto> {
     let mut out = Vec::new();
     let mut push = |name: &str, path: String, kind: &'static str| {
@@ -439,7 +443,8 @@ fn places() -> Vec<PlaceDto> {
     out
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn new_folder(dir: String) -> Result<String, String> {
     let base = PathBuf::from(&dir);
     if !base.is_dir() {
@@ -798,7 +803,8 @@ async fn read_preview(
 }
 
 /// 目录时间戳：用于低成本检测"目录内容是否变了"（新增/删除/改名会更新目录 mtime）。
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn dir_stamp(path: String) -> Result<i64, String> {
     let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
     let mtime = meta.modified().map_err(|e| e.to_string())?;
@@ -940,7 +946,8 @@ struct PasteResult {
 /// 粘贴/投放统一入口：四种冲突策略（ask/overwrite/skip/rename）。
 ///
 /// `ask` 且确有冲突时不启动任务，返回冲突列表；UI 让用户选择后带具体策略重试。
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn paste_paths(
     state: State<'_, AppState>,
     paths: Vec<String>,
@@ -996,7 +1003,8 @@ fn paste_paths(
     })
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn open_path(path: String) -> Result<(), String> {
     shell::open_path(std::path::Path::new(&path)).map_err(|e| e.to_string())
 }
@@ -1030,7 +1038,8 @@ async fn shell_properties(paths: Vec<String>) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn reveal_path(path: String) -> Result<(), String> {
     shell::reveal_in_explorer(std::path::Path::new(&path)).map_err(|e| e.to_string())
 }
@@ -1043,7 +1052,8 @@ struct ClipboardDto {
     moving: bool,
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn clipboard_read() -> Result<ClipboardDto, String> {
     let content = shell::read_clipboard().map_err(|e| e.to_string())?;
     Ok(ClipboardDto {
@@ -1056,7 +1066,8 @@ fn clipboard_read() -> Result<ClipboardDto, String> {
     })
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn clipboard_write_files(paths: Vec<String>, moving: Option<bool>) -> Result<(), String> {
     let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
     shell::write_clipboard_files_effect(&paths, moving.unwrap_or(false))
@@ -1111,14 +1122,16 @@ fn queue_drop(
     }
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn set_drop_zones(state: State<'_, AppState>, zones: Vec<DropZone>) {
     if let Ok(mut guard) = state.drop_zones.lock() {
         *guard = zones;
     }
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn drop_pending(state: State<'_, AppState>) -> Vec<PendingDropDto> {
     state
         .pending_drops
@@ -1142,7 +1155,8 @@ fn drop_pending(state: State<'_, AppState>) -> Vec<PendingDropDto> {
         .unwrap_or_default()
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn drop_resolve(
     state: State<'_, AppState>,
     id: u64,
@@ -1175,7 +1189,8 @@ fn drop_resolve(
     Ok(ids)
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn drop_discard(state: State<'_, AppState>, id: u64) {
     if let Ok(mut queue) = state.pending_drops.lock() {
         queue.retain(|drop| drop.id != id);
@@ -1190,7 +1205,8 @@ struct PrefsDto {
     drop_policy: String,
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn prefs_get(state: State<'_, AppState>) -> Result<PrefsDto, String> {
     let store = state.prefs.lock().map_err(|e| e.to_string())?;
     let data = store.data();
@@ -1201,7 +1217,8 @@ fn prefs_get(state: State<'_, AppState>) -> Result<PrefsDto, String> {
     })
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn favorite_toggle(
     state: State<'_, AppState>,
     path: String,
@@ -1220,7 +1237,8 @@ fn favorite_toggle(
     Ok(added)
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn favorite_set_group(
     state: State<'_, AppState>,
     path: String,
@@ -1234,7 +1252,8 @@ fn favorite_set_group(
     Ok(changed)
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn history_clear(state: State<'_, AppState>) -> Result<(), String> {
     let mut store = state.prefs.lock().map_err(|e| e.to_string())?;
     if store.clear_history() {
@@ -1243,7 +1262,8 @@ fn history_clear(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn set_drop_policy(state: State<'_, AppState>, policy: String) -> Result<(), String> {
     let mut store = state.prefs.lock().map_err(|e| e.to_string())?;
     if store.set_drop_policy(&policy) {
@@ -1331,7 +1351,8 @@ fn previews(plan: &rename::Plan) -> Vec<RenamePreviewDto> {
         .collect()
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn batch_rename_preview(
     paths: Vec<String>,
     rule: RenameRuleDto,
@@ -1341,7 +1362,8 @@ fn batch_rename_preview(
     Ok(previews(&plan))
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn batch_rename_apply(
     paths: Vec<String>,
     rule: RenameRuleDto,
@@ -1353,7 +1375,8 @@ fn batch_rename_apply(
 }
 
 /// 撤销批量重命名：把新名字改回旧名字（两阶段，支持交换）。
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn batch_rename_reverse(pairs: Vec<RenamePairDto>) -> Result<(), String> {
     if pairs.is_empty() {
         return Ok(());
@@ -1490,7 +1513,8 @@ fn ensure_index(state: &State<'_, AppState>, root: &Path) -> Result<Arc<IndexSha
     Ok(shared)
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn search_start(
     state: State<'_, AppState>,
     root: String,
@@ -1535,7 +1559,8 @@ struct SearchSnapshot {
     error: Option<String>,
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn search_poll(
     state: State<'_, AppState>,
     id: u64,
@@ -1621,13 +1646,15 @@ fn search_poll(
     })
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn search_cancel(_state: State<'_, AppState>, _id: u64) -> Result<(), String> {
     // 索引构建可能被其它搜索复用；取消只停止当前 UI 的结果流，由 search_close 释放任务。
     Ok(())
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn search_close(state: State<'_, AppState>, id: u64) -> Result<(), String> {
     let mut guard = state.searches.lock().map_err(|e| e.to_string())?;
     guard.remove(&id);
@@ -1635,7 +1662,8 @@ fn search_close(state: State<'_, AppState>, id: u64) -> Result<(), String> {
 }
 
 /// 目录修订号：文件监视命中时变化，前端据此自动刷新当前目录。
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn dir_revision(state: State<'_, AppState>, path: String) -> Option<u64> {
     state
         .watch
@@ -1786,7 +1814,8 @@ async fn thumbnail(
 }
 
 /// 缩略图滚出可视区时取消排队请求；已经开始的解码无法中断，但结果会被前端丢弃。
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn thumbnail_cancel(state: State<'_, AppState>, token: u64) {
     if let Ok(guard) = state.thumb_cancels.lock() {
         if let Some(cancel) = guard.get(&token) {
@@ -1800,7 +1829,8 @@ fn png_data_url(bytes: &[u8]) -> String {
 }
 
 /// 从列表项发起系统拖拽（DoDragDrop 会阻塞主线程直到用户松手）。
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn drag_start(
     app: tauri::AppHandle,
     paths: Vec<String>,
@@ -1829,7 +1859,8 @@ fn drag_start(
     }
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn transfer_start(
     state: State<'_, AppState>,
     src: String,
@@ -1883,7 +1914,8 @@ fn transfer_start(
     Ok(id)
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn transfer_move(
     state: State<'_, AppState>,
     src: String,
@@ -1937,14 +1969,16 @@ fn transfer_move(
     Ok(id)
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn transfer_status(state: State<'_, AppState>, id: u64) -> Result<TransferSnapshot, String> {
     let mut guard = state.transfers.lock().map_err(|e| e.to_string())?;
     let entry = guard.get_mut(&id).ok_or_else(|| format!("传输任务不存在：{id}"))?;
     Ok(snapshot(id, entry))
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn transfer_list(state: State<'_, AppState>) -> Vec<TransferSnapshot> {
     let mut out = Vec::new();
     if let Ok(mut guard) = state.transfers.lock() {
@@ -1956,7 +1990,8 @@ fn transfer_list(state: State<'_, AppState>) -> Vec<TransferSnapshot> {
     out
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn transfer_pause(state: State<'_, AppState>, id: u64) -> Result<(), String> {
     let guard = state.transfers.lock().map_err(|e| e.to_string())?;
     let entry = guard.get(&id).ok_or_else(|| format!("传输任务不存在：{id}"))?;
@@ -1964,7 +1999,8 @@ fn transfer_pause(state: State<'_, AppState>, id: u64) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn transfer_resume(state: State<'_, AppState>, id: u64) -> Result<(), String> {
     let guard = state.transfers.lock().map_err(|e| e.to_string())?;
     let entry = guard.get(&id).ok_or_else(|| format!("传输任务不存在：{id}"))?;
@@ -1972,7 +2008,8 @@ fn transfer_resume(state: State<'_, AppState>, id: u64) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
+// 同步命令显式放到后台线程池：Tauri 2 的非 async 命令默认在主线程执行，碰 IO 会冻结界面。
+#[tauri::command(async)]
 fn transfer_cancel(state: State<'_, AppState>, id: u64) -> Result<(), String> {
     let guard = state.transfers.lock().map_err(|e| e.to_string())?;
     let entry = guard.get(&id).ok_or_else(|| format!("传输任务不存在：{id}"))?;
