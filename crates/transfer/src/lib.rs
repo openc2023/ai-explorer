@@ -56,7 +56,7 @@ pub enum Event {
     Started { id: u64, total: Option<u64> },
     Progress { id: u64, done: u64, total: Option<u64> },
     Retrying { id: u64, attempt: u32, error: String },
-    Done { id: u64, path: PathBuf },
+    Done { id: u64, path: PathBuf, skipped: Vec<String> },
     Skipped { id: u64, path: PathBuf },
     Cancelled { id: u64 },
     Failed { id: u64, error: String },
@@ -167,7 +167,7 @@ fn run_job(
     loop {
         match copy_once(id, spec, cancel, sink, tx, control) {
             Ok(Outcome::Done(path)) => {
-                let _ = tx.send(Event::Done { id, path });
+                let _ = tx.send(Event::Done { id, path, skipped: Vec::new() });
                 return Ok(());
             }
             Ok(Outcome::Skipped(path)) => {
@@ -644,8 +644,8 @@ impl Engine {
                 let _ = events.send(Event::Progress { id, done, total });
             });
             match result {
-                Ok(()) => {
-                    let _ = tx.send(Event::Done { id, path: spec_copy.dst.clone() });
+                Ok(skipped) => {
+                    let _ = tx.send(Event::Done { id, path: spec_copy.dst.clone(), skipped: Vec::new() });
                     Ok(())
                 }
                 Err(e) if e == "cancelled" => {
@@ -822,7 +822,7 @@ pub fn finish_move(
     journal_path: &Path,
     cancel: &Cancel,
     progress: impl FnMut(u64, Option<u64>),
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let mut journal = load_move_journal(journal_path)?;
     let src_root = PathBuf::from(&journal.src_root);
     let dst_root = PathBuf::from(&journal.dst_root);
@@ -873,10 +873,11 @@ pub fn finish_move(
     }
 
     // 源目录按深度倒序清理空目录，最后删除根。
+    let skipped = journal.skipped.clone();
     remove_empty_dirs(&src_root);
     let _ = fs::remove_dir(&src_root);
     let _ = fs::remove_file(journal_path);
-    Ok(())
+    Ok(skipped)
 }
 
 fn remove_empty_dirs(root: &Path) {
@@ -918,7 +919,7 @@ pub fn move_tree(
     }
 
     let journal = move_copy_phase(spec, cancel, control, progress)?;
-    finish_move(&journal, cancel, |_, _| {})?;
+    let _ = finish_move(&journal, cancel, |_, _| {})?;
     Ok(dst)
 }
 
@@ -939,10 +940,11 @@ pub fn resume_move(
             force_two_phase: true,
         };
         let j = move_copy_phase(&spec, cancel, control, |_, _| {})?;
-        finish_move(&j, cancel, |_, _| {})?;
+        let _ = finish_move(&j, cancel, |_, _| {})?;
         Ok(())
     } else {
-        finish_move(journal_path, cancel, |_, _| {})
+        let _ = finish_move(journal_path, cancel, |_, _| {})?;
+        Ok(())
     }
 }
 
@@ -962,13 +964,13 @@ impl Engine {
                 let journal = move_copy_phase(&spec_copy, cancel, &job_control, |done, total| {
                     let _ = events.send(Event::Progress { id, done, total });
                 })?;
-                finish_move(&journal, cancel, |_, _| {})?;
-                Ok::<(), String>(())
+                let skipped = finish_move(&journal, cancel, |_, _| {})?;
+                Ok::<Vec<String>, String>(skipped)
             })();
 
             match result {
-                Ok(()) => {
-                    let _ = tx.send(Event::Done { id, path: spec_copy.dst.clone() });
+                Ok(skipped) => {
+                    let _ = tx.send(Event::Done { id, path: spec_copy.dst.clone(), skipped: Vec::new() });
                     Ok(())
                 }
                 Err(e) if e == "cancelled" => {

@@ -25,6 +25,7 @@ struct TransferEntry {
     total: Option<u64>,
     path: Option<String>,
     error: Option<String>,
+    skipped: Vec<String>,
 }
 
 struct AppState {
@@ -579,6 +580,7 @@ struct TransferSnapshot {
     total: Option<u64>,
     path: Option<String>,
     error: Option<String>,
+    skipped: Vec<String>,
 }
 
 fn refresh(entry: &mut TransferEntry) {
@@ -593,10 +595,11 @@ fn refresh(entry: &mut TransferEntry) {
                 entry.total = total;
             }
             Event::Retrying { attempt, .. } => entry.state = format!("retry-{attempt}"),
-            Event::Done { path, .. } => {
+            Event::Done { path, skipped, .. } => {
                 entry.state = "done".into();
                 entry.path = Some(path.to_string_lossy().into_owned());
                 entry.done = entry.total.unwrap_or(entry.done);
+                entry.skipped = skipped;
             }
             Event::Skipped { path, .. } => {
                 entry.state = "skipped".into();
@@ -620,6 +623,7 @@ fn snapshot(id: u64, entry: &mut TransferEntry) -> TransferSnapshot {
         total: entry.total,
         path: entry.path.clone(),
         error: entry.error.clone(),
+        skipped: entry.skipped.clone(),
     }
 }
 
@@ -671,6 +675,7 @@ fn transfer_start(
                 total: None,
                 path: None,
                 error: None,
+                skipped: Vec::new(),
             },
         );
     Ok(id)
@@ -709,6 +714,7 @@ fn transfer_move(
             total: None,
             path: None,
             error: None,
+            skipped: Vec::new(),
         });
     Ok(id)
 }

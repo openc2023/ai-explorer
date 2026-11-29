@@ -1516,7 +1516,7 @@
         <div class="bar"><i style="width:${pct.toFixed(1)}%"></i></div>
         <div class="meta">
           <span>${fmtSize(job.done)} / ${job.total == null ? "?" : fmtSize(job.total)}</span>
-          <span>${speed > 1 ? fmtSize(speed) + "/s" : "—"} · ${job.total ? "剩余 " + fmtEta(eta) : ""}</span>
+          <span>${speed > 1 ? fmtSize(speed) + "/s" : "—"} · ${job.total ? "剩余 " + fmtEta(eta) : ""}${job.skipped && job.skipped.length ? " · 跳过 " + job.skipped.length + " 项" : ""}</span>
         </div>
       `;
 
