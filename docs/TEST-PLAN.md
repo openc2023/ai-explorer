@@ -8,7 +8,7 @@
 cd C:\Users\USER\Downloads\esp32\ai-explorer
 $env:CARGO_HOME = "$PWD\.toolchain\cargo"; $env:PATH = "$env:CARGO_HOME\bin;$env:PATH"
 $env:TEMP = "$PWD\tmp"; $env:TMP = $env:TEMP
-cargo test            # 75 个测试
+cargo test            # 86 passed / 0 failed / 4 ignored
 ```
 
 | 关注点 | 覆盖 | 位置 |
@@ -24,7 +24,7 @@ cargo test            # 75 个测试
 | 插件异常退出 | 退出码 3 → `Crashed`，其它插件仍可调用 | 同上 |
 | 插件权限 | 未声明权限、越出作用域均拒绝 | 同上 |
 | 插件禁用/启用持久化 | `disabled.json` 重载后仍生效 | 同上 |
-| 任务调度 | 资源类隔离、并发上限、交互优先、排队取消、超时不强杀只记账、远程饱和不影响本地 | `task/tests/scheduler.rs`（7 例） |
+| 任务调度 | 资源类隔离、按类队列上限、交互优先、worker 空闲回收与 submit 补建、全局并发预算、排队取消、超时不强杀只记账、远程饱和不影响本地 | `task/tests/scheduler.rs`（12 例） |
 | 传输引擎 | 进度、取消无残留、冲突改名、覆盖失败保留原目标、SHA-256 校验 | `transfer/tests/transfer.rs`（6 例） |
 | 目录树传输 | 嵌套目录、拒绝目标在源内、冲突改名、链接/联接点跳过 | `transfer/tests/tree.rs`（4 例） |
 | 断点续传 | 源 size/mtime 不变则跳过；变化则重传 | 同上（续传用例） |

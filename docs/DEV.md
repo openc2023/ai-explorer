@@ -79,7 +79,7 @@ powershell -File scripts/run.ps1
 node tools/make-icon.js
 ```
 
-当前测试规模：63 个（vfs 19、ops 17、plugin 10、task 7、transfer 5、winrecycle 2、桌面壳 3），另有 4 个 ignored（1 基准 + 3 回收站端到端）。
+当前测试规模：86 个（vfs 19、ops 17、plugin 10、task 12、transfer 23、winrecycle 2、桌面壳 3），另有 4 个 ignored（1 基准 + 3 回收站端到端）。
 
 ## 9. 回收站验证（必须在你自己的终端里跑）
 
