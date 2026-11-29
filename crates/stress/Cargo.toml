@@ -1,0 +1,15 @@
+[package]
+name = "stress"
+description = "压力测试（全部 #[ignore]，显式运行）：全盘索引百万级、目录索引、批量重命名、目录树复制"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dev-dependencies]
+mft = { path = "../mft" }
+index = { path = "../index" }
+rename = { path = "../rename" }
+transfer = { path = "../transfer" }
+task = { path = "../task" }

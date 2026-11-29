@@ -136,6 +136,9 @@ pub fn plan(items: &[Item], rule: &Rule) -> Result<Plan, String> {
 }
 
 /// 执行计划。失败或取消时尽量回滚到原文件名。
+/// 执行计划。只有“源名正被别的项当作目标名”的文件（互换、循环改名）才先挪到临时名，
+/// 其余一次改到位：既保证交换正确，又避免对每个文件都做两次改名（5000 项时临时名的
+/// 8.3 短名冲突会让 NTFS 越改越慢）。任何一步失败，按已完成步骤逆序回滚。
 pub fn apply(
     plan: &Plan,
     cancel: &Cancel,
@@ -148,37 +151,70 @@ pub fn apply(
     if cancel.is_cancelled() {
         return Err("cancelled".into());
     }
+    let key = |p: &Path| p.to_string_lossy().to_lowercase();
+    let targets: std::collections::HashMap<String, usize> = plan
+        .ops
+        .iter()
+        .enumerate()
+        .map(|(i, op)| (key(&op.to), i))
+        .collect();
+    // 源名被“别的项”当作目标 → 必须先腾出位置。
+    let vacate: Vec<bool> = plan
+        .ops
+        .iter()
+        .enumerate()
+        .map(|(i, op)| targets.get(&key(&op.from)).is_some_and(|&j| j != i))
+        .collect();
 
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let mut temps: Vec<PathBuf> = Vec::with_capacity(total);
-    for (index, op) in plan.ops.iter().enumerate() {
-        if cancel.is_cancelled() {
-            rollback_temps(plan, &temps);
-            return Err("cancelled".into());
+    let mut done: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(total + 8);
+    let step = |from: &Path, to: &Path, done: &mut Vec<(PathBuf, PathBuf)>| -> Result<(), String> {
+        fs::rename(from, to).map_err(|e| format!("重命名失败（{}）：{e}", from.display()))?;
+        done.push((from.to_path_buf(), to.to_path_buf()));
+        Ok(())
+    };
+    let fail = |done: &[(PathBuf, PathBuf)], e: String| -> Result<(), String> {
+        for (from, to) in done.iter().rev() {
+            let _ = fs::rename(to, from);
         }
-        let temp = temp_path(op.from.parent().unwrap_or(Path::new(".")), nanos, index);
-        if let Err(e) = fs::rename(&op.from, &temp) {
-            rollback_temps(plan, &temps);
-            return Err(format!("重命名失败（{}）：{e}", op.from.display()));
-        }
-        temps.push(temp);
-    }
+        Err(e)
+    };
 
-    let mut applied = 0usize;
-    for (index, op) in plan.ops.iter().enumerate() {
+    // 1) 需要腾位的先挪到临时名
+    let mut temps: Vec<Option<PathBuf>> = vec![None; total];
+    for (i, op) in plan.ops.iter().enumerate() {
+        if !vacate[i] {
+            continue;
+        }
         if cancel.is_cancelled() {
-            rollback_all(plan, &temps, applied);
-            return Err("cancelled".into());
+            return fail(&done, "cancelled".into());
         }
-        if let Err(e) = fs::rename(&temps[index], &op.to) {
-            rollback_all(plan, &temps, applied);
-            return Err(format!("提交新文件名失败（{}）：{e}", op.new_name));
+        let temp = temp_path(op.from.parent().unwrap_or(Path::new(".")), nanos, i);
+        if let Err(e) = step(&op.from, &temp, &mut done) {
+            return fail(&done, e);
         }
-        applied += 1;
-        progress(applied as u64, total as u64);
+        temps[i] = Some(temp);
+    }
+    // 2) 其余直接改到位，再把临时名提交为最终名
+    let mut applied = 0u64;
+    for pass_temp in [false, true] {
+        for (i, op) in plan.ops.iter().enumerate() {
+            if vacate[i] != pass_temp {
+                continue;
+            }
+            if cancel.is_cancelled() {
+                return fail(&done, "cancelled".into());
+            }
+            let from = temps[i].clone().unwrap_or_else(|| op.from.clone());
+            if let Err(e) = step(&from, &op.to, &mut done) {
+                return fail(&done, format!("提交新文件名失败（{}）：{e}", op.new_name));
+            }
+            applied += 1;
+            progress(applied, total as u64);
+        }
     }
     Ok(())
 }
@@ -204,21 +240,7 @@ fn temp_path(dir: &Path, nanos: u128, index: usize) -> PathBuf {
     dir.join(format!(".ae-rn-{nanos}-{index}"))
 }
 
-fn rollback_temps(plan: &Plan, temps: &[PathBuf]) {
-    for (index, temp) in temps.iter().enumerate().rev() {
-        let _ = fs::rename(temp, &plan.ops[index].from);
-    }
-}
 
-fn rollback_all(plan: &Plan, temps: &[PathBuf], applied: usize) {
-    // 已经换成最终名的先改回原名，再把剩余临时名改回原名。
-    for index in (0..applied).rev() {
-        let _ = fs::rename(&plan.ops[index].to, &plan.ops[index].from);
-    }
-    for index in (applied..temps.len()).rev() {
-        let _ = fs::rename(&temps[index], &plan.ops[index].from);
-    }
-}
 
 /// 拆分扩展名：`.gitignore` 视为无扩展名，`a.tar.gz` 的 stem 是 `a.tar`。
 fn split_ext(name: &str) -> (&str, String) {
@@ -398,6 +420,57 @@ mod tests {
         apply_reverse(&plan, &Cancel::new()).unwrap();
         assert_eq!(fs::read(dir.join("a.txt")).unwrap(), b"A");
         assert_eq!(fs::read(dir.join("b.txt")).unwrap(), b"B");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn op(dir: &Path, from: &str, to: &str) -> Op {
+        Op {
+            from: dir.join(from),
+            to: dir.join(to),
+            old_name: from.into(),
+            new_name: to.into(),
+        }
+    }
+
+    #[test]
+    fn three_way_cycle_and_plain_renames_mix() {
+        let dir = scratch("cycle");
+        for (n, c) in [("a", "A"), ("b", "B"), ("c", "C"), ("x", "X")] {
+            fs::write(dir.join(n), c).unwrap();
+        }
+        let plan = Plan {
+            ops: vec![op(&dir, "a", "b"), op(&dir, "b", "c"), op(&dir, "c", "a"), op(&dir, "x", "y")],
+        };
+        apply(&plan, &Cancel::new(), |_, _| {}).unwrap();
+        assert_eq!(fs::read(dir.join("b")).unwrap(), b"A");
+        assert_eq!(fs::read(dir.join("c")).unwrap(), b"B");
+        assert_eq!(fs::read(dir.join("a")).unwrap(), b"C");
+        assert_eq!(fs::read(dir.join("y")).unwrap(), b"X");
+        assert!(!dir.join("x").exists());
+        let leftovers = fs::read_dir(&dir).unwrap().filter(|e| {
+            e.as_ref().unwrap().file_name().to_string_lossy().starts_with(".ae-rn-")
+        });
+        assert_eq!(leftovers.count(), 0, "不应残留临时名");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failure_midway_rolls_back_everything() {
+        let dir = scratch("rollback");
+        for n in ["a", "b", "c"] {
+            fs::write(dir.join(n), n).unwrap();
+        }
+        // 第 3 项的源不存在 → 执行到它时失败，前面已改的必须全部还原
+        let plan = Plan {
+            ops: vec![op(&dir, "a", "a2"), op(&dir, "b", "b2"), op(&dir, "missing", "m2"), op(&dir, "c", "c2")],
+        };
+        assert!(apply(&plan, &Cancel::new(), |_, _| {}).is_err());
+        for n in ["a", "b", "c"] {
+            assert_eq!(fs::read(dir.join(n)).unwrap(), n.as_bytes(), "{n} 应已还原");
+        }
+        for n in ["a2", "b2", "c2"] {
+            assert!(!dir.join(n).exists());
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

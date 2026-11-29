@@ -549,6 +549,26 @@ fn copy_open_source(
     )
 }
 
+thread_local! {
+    /// 纯复制目录树时为 true：跳过每个文件的 `sync_all`（FlushFileBuffers 每次 2–5 ms，
+    /// 小文件复制会被它拖到每秒两百个）。与资源管理器一致，交给系统缓存回写。
+    /// 移动不受影响——源文件要在数据确认落盘后才能删除，必须逐个刷盘。
+    static SKIP_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+struct SkipSyncGuard;
+impl SkipSyncGuard {
+    fn new() -> Self {
+        SKIP_SYNC.with(|c| c.set(true));
+        Self
+    }
+}
+impl Drop for SkipSyncGuard {
+    fn drop(&mut self) {
+        SKIP_SYNC.with(|c| c.set(false));
+    }
+}
+
 fn copy_open_source_with(
     source: &mut SourceFile,
     expected_len: u64,
@@ -598,10 +618,12 @@ fn copy_open_source_with(
         on_bytes(n as u64);
     }
 
-    if let Err(e) = writer.sync_all() {
-        drop(writer);
-        let _ = fs::remove_file(part);
-        return Err(format!("落盘失败：{e}"));
+    if !SKIP_SYNC.with(|c| c.get()) {
+        if let Err(e) = writer.sync_all() {
+            drop(writer);
+            let _ = fs::remove_file(part);
+            return Err(format!("落盘失败：{e}"));
+        }
     }
     drop(writer);
 
@@ -698,12 +720,17 @@ pub fn copy_tree(
 
     fs::create_dir_all(&dst).map_err(|e| format!("创建目标目录：{e}"))?;
 
+    let _no_sync = SkipSyncGuard::new();
+    let mut made_dirs: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
     let mut done: u64 = 0;
     for (rel, size, mtime) in files {
         let rel_key = rel.to_string_lossy().replace('\\', "/");
         let target = dst.join(&rel);
         if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("创建子目录：{e}"))?;
+            // 同一子目录只建一次，省掉每个文件一次的逐级 stat。
+            if made_dirs.insert(parent.to_path_buf()) {
+                fs::create_dir_all(parent).map_err(|e| format!("创建子目录：{e}"))?;
+            }
         }
 
         if spec.resume {
