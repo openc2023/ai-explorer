@@ -79,7 +79,7 @@ powershell -File scripts/run.ps1
 node tools/make-icon.js
 ```
 
-当前测试规模：107 个（vfs 19、ops 17、plugin 10、task 12、transfer 35、platform 8、winrecycle 2、桌面壳 4），另有 4 个 ignored（1 基准 + 3 回收站端到端）。
+当前测试规模：111 个（vfs 19、ops 17、plugin 10、task 12、transfer 37、platform 8、shell 2、winrecycle 2、桌面壳 4），另有 4 个 ignored（1 基准 + 3 回收站端到端）。
 
 ## 9. 回收站验证（必须在你自己的终端里跑）
 
@@ -105,7 +105,8 @@ ai-explorer/
 ├── crates/vfs/             统一文件系统抽象 + 本地 provider + 19 个测试
 ├── crates/ops/             复制 / 移动 / 删除 / 私有回收区 + 17 个测试
 ├── crates/task/            资源类调度池（空闲回收 / 补建 / 全局预算 / 队列上限）+ 12 个测试
-├── crates/transfer/        传输引擎（两阶段移动 / 断点续传 / 句柄保护 / 故障注入探针）+ 35 个测试
+├── crates/transfer/        传输引擎（两阶段移动 / 断点续传 / 句柄保护 / 故障注入探针）+ 37 个测试
+├── crates/shell/           Windows 剪贴板 CF_HDROP + OLE 拖拽（IDropTarget / DoDragDrop）+ 2 个格式测试
 ├── crates/plugin/          外部插件宿主（清单 / 权限 / 超时 / 崩溃隔离）+ 10 个测试
 ├── crates/platform/        平台适配（UNC / 网络盘 / 可移动盘路径分类）+ 8 个测试
 ├── crates/winrecycle/      Windows 系统回收站（$I/$R 写入、按原路径还原）+ 探针

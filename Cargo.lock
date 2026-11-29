@@ -26,6 +26,7 @@ dependencies = [
  "plugin",
  "serde",
  "serde_json",
+ "shell",
  "task",
  "tauri",
  "tauri-build",
@@ -2844,6 +2845,14 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
  "digest 0.11.3",
+]
+
+[[package]]
+name = "shell"
+version = "0.1.0"
+dependencies = [
+ "windows",
+ "windows-core",
 ]
 
 [[package]]

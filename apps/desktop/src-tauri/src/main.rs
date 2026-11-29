@@ -7,7 +7,8 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ops::{Conflict, CopyOptions, Quarantine};
@@ -15,7 +16,9 @@ use plugin::{PluginHost, PluginView};
 use serde::Serialize;
 use tauri::State;
 use task::{Priority, ResourceClass, Scheduler, WaitOutcome};
-use transfer::{Conflict as XConflict, Engine, Event, Spec, Transfer, TreeSpec};
+use transfer::{
+    ConflictPolicy, Conflict as XConflict, Engine, Event, Spec, Transfer, TreeSpec,
+};
 use vfs::{Cancel, Kind, ListReq, LocalFs, Sort, SortKey, Vfs};
 
 struct TransferEntry {
@@ -30,9 +33,31 @@ struct TransferEntry {
 
 struct AppState {
     plugins: Mutex<PluginHost>,
-    scheduler: std::sync::Arc<Scheduler>,
-    transfers: Mutex<HashMap<u64, TransferEntry>>,
-    engine: Engine,
+    scheduler: Arc<Scheduler>,
+    transfers: Arc<Mutex<HashMap<u64, TransferEntry>>>,
+    engine: Arc<Engine>,
+    /// 最近一次列出的目录。剪贴板/拖拽落到窗口时用它作为目标目录。
+    last_dir: Arc<Mutex<Option<PathBuf>>>,
+    /// 拖入的冲突策略（ConflictPolicy 编码，默认 3 = rename，自动改名最安全）。
+    drop_policy: Arc<AtomicU8>,
+}
+
+fn policy_code(policy: ConflictPolicy) -> u8 {
+    match policy {
+        ConflictPolicy::Ask => 0,
+        ConflictPolicy::Overwrite => 1,
+        ConflictPolicy::Skip => 2,
+        ConflictPolicy::Rename => 3,
+    }
+}
+
+fn policy_from_code(code: u8) -> ConflictPolicy {
+    match code {
+        0 => ConflictPolicy::Ask,
+        1 => ConflictPolicy::Overwrite,
+        2 => ConflictPolicy::Skip,
+        _ => ConflictPolicy::Rename,
+    }
 }
 
 /// 把一次阻塞操作放进资源池执行，并施加超时。
@@ -208,6 +233,9 @@ async fn list_dir(
     };
 
     let class = pool_class_for(&path);
+    if let Ok(mut last) = state.last_dir.lock() {
+        *last = Some(PathBuf::from(&path));
+    }
     let req = ListReq::new(PathBuf::from(path))
         .limit(limit.unwrap_or(500))
         .cursor(cursor)
@@ -638,6 +666,191 @@ fn snapshot(id: u64, entry: &mut TransferEntry) -> TransferSnapshot {
     }
 }
 
+/// 把一个源路径按已确定的冲突策略提交给统一传输引擎。
+///
+/// 剪贴板粘贴、拖入、拖出后的落点全部走这里，不允许在命令层另写复制循环。
+/// `mode` 为 `move`（剪切）或其它（复制）。返回 `None` 表示冲突策略要求跳过。
+fn submit_path(
+    engine: &Engine,
+    transfers: &Arc<Mutex<HashMap<u64, TransferEntry>>>,
+    src: PathBuf,
+    dst_dir: &std::path::Path,
+    mode: &str,
+    conflict: XConflict,
+) -> Result<Option<u64>, String> {
+    let name = src
+        .file_name()
+        .ok_or_else(|| "源路径没有文件名".to_string())?
+        .to_os_string();
+
+    let task = if mode == "move" {
+        let Some(dst) = transfer::resolve_target(dst_dir, &name, conflict)? else {
+            return Ok(None);
+        };
+        engine
+            .start_move(transfer::MoveSpec {
+                src,
+                dst,
+                verify: false,
+                force_two_phase: false,
+            })
+            .map_err(|e| e.to_string())?
+    } else if src.is_dir() {
+        // 目录复制沿用既有语义：把源目录内容合并进目标目录。
+        engine
+            .start_tree(TreeSpec {
+                src,
+                dst: dst_dir.to_path_buf(),
+                conflict,
+                verify: false,
+                resume: true,
+            })
+            .map_err(|e| e.to_string())?
+    } else {
+        let mut spec = Spec::new(src, dst_dir.to_path_buf());
+        spec.conflict = conflict;
+        spec.verify = false;
+        engine.start(spec).map_err(|e| e.to_string())?
+    };
+
+    let id = task.id;
+    transfers
+        .lock()
+        .map_err(|e| e.to_string())?
+        .insert(
+            id,
+            TransferEntry {
+                transfer: task,
+                state: "queued".into(),
+                done: 0,
+                total: None,
+                path: None,
+                error: None,
+                skipped: Vec::new(),
+            },
+        );
+    Ok(Some(id))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PasteResult {
+    /// true 表示存在冲突且策略是询问：本次没有启动任何任务。
+    ask_required: bool,
+    /// 与目标同名的源路径（供 UI 展示并让用户选择策略）。
+    conflicts: Vec<String>,
+    task_ids: Vec<u64>,
+}
+
+/// 粘贴/投放统一入口：四种冲突策略（ask/overwrite/skip/rename）。
+///
+/// `ask` 且确有冲突时不启动任务，返回冲突列表；UI 让用户选择后带具体策略重试。
+#[tauri::command]
+fn paste_paths(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+    dst_dir: String,
+    mode: Option<String>,
+    policy: Option<String>,
+) -> Result<PasteResult, String> {
+    let dst = PathBuf::from(&dst_dir);
+    if !dst.is_dir() {
+        return Err("目标不是文件夹".into());
+    }
+    let mode = mode.unwrap_or_else(|| "copy".into());
+    let policy = ConflictPolicy::parse(policy.as_deref().unwrap_or("ask"));
+
+    if policy == ConflictPolicy::Ask {
+        let conflicts: Vec<String> = paths
+            .iter()
+            .filter(|p| {
+                PathBuf::from(p)
+                    .file_name()
+                    .map(|name| dst.join(name).exists())
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect();
+        if !conflicts.is_empty() {
+            return Ok(PasteResult {
+                ask_required: true,
+                conflicts,
+                task_ids: Vec::new(),
+            });
+        }
+    }
+
+    let conflict = policy.concrete().unwrap_or(XConflict::Rename);
+    let mut task_ids = Vec::new();
+    for path in paths {
+        if let Some(id) = submit_path(
+            &state.engine,
+            &state.transfers,
+            PathBuf::from(path),
+            &dst,
+            &mode,
+            conflict,
+        )? {
+            task_ids.push(id);
+        }
+    }
+    Ok(PasteResult {
+        ask_required: false,
+        conflicts: Vec::new(),
+        task_ids,
+    })
+}
+
+#[tauri::command]
+fn clipboard_read_files() -> Result<Vec<String>, String> {
+    shell::read_clipboard_files()
+        .map(|paths| {
+            paths
+                .into_iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect()
+        })
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn clipboard_write_files(paths: Vec<String>) -> Result<(), String> {
+    let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    shell::write_clipboard_files(&paths).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_drop_policy(state: State<'_, AppState>, policy: String) {
+    state
+        .drop_policy
+        .store(policy_code(ConflictPolicy::parse(&policy)), Ordering::Relaxed);
+}
+
+/// 从列表项发起系统拖拽（DoDragDrop 会阻塞主线程直到用户松手）。
+#[tauri::command]
+fn drag_start(app: tauri::AppHandle, paths: Vec<String>) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use tauri::Manager;
+        let window = app
+            .get_webview_window("main")
+            .ok_or_else(|| "主窗口不存在".to_string())?;
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+        let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        window
+            .run_on_main_thread(move || {
+                let _ = shell::drag::do_drag(hwnd, &paths, true);
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, paths);
+        Err("仅 Windows 支持系统拖拽".into())
+    }
+}
+
 #[tauri::command]
 fn transfer_start(
     state: State<'_, AppState>,
@@ -794,14 +1007,68 @@ fn main() {
         .expect("初始化插件宿主失败（检查 %APPDATA%\\AIExplorer\\plugins）");
 
     let scheduler = std::sync::Arc::new(Scheduler::new(task::Config::default()));
-    let engine = Engine::new(scheduler.clone());
+    let engine = std::sync::Arc::new(Engine::new(scheduler.clone()));
+    let transfers = std::sync::Arc::new(Mutex::new(HashMap::new()));
 
     tauri::Builder::default()
         .manage(AppState {
             plugins: Mutex::new(host),
             scheduler,
-            transfers: Mutex::new(HashMap::new()),
-            engine,
+            transfers: transfers.clone(),
+            engine: engine.clone(),
+            last_dir: std::sync::Arc::new(Mutex::new(None)),
+            drop_policy: std::sync::Arc::new(AtomicU8::new(policy_code(ConflictPolicy::Rename))),
+        })
+        .setup(move |app| {
+            #[cfg(windows)]
+            {
+                use tauri::Manager;
+
+                let window = app
+                    .get_webview_window("main")
+                    .ok_or_else(|| "主窗口不存在".to_string())?;
+                let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+
+                let state = app.state::<AppState>();
+                let engine = state.engine.clone();
+                let transfers = state.transfers.clone();
+                let last_dir = state.last_dir.clone();
+                let policy = state.drop_policy.clone();
+
+                // 拖入是增强功能：OLE 初始化或注册失败时只禁用拖入，不让应用起不来。
+                if let Err(e) = shell::drag::init_ole() {
+                    eprintln!("OLE 初始化失败，拖入功能禁用：{e}");
+                } else {
+                    let handler = std::sync::Arc::new(
+                        move |paths: Vec<PathBuf>, moving: bool| {
+                            let Some(dir) = last_dir.lock().ok().and_then(|g| g.clone()) else {
+                                return;
+                            };
+                            let conflict = policy_from_code(policy.load(Ordering::Relaxed))
+                                .concrete()
+                                .unwrap_or(XConflict::Rename);
+                            for path in paths {
+                                let _ = submit_path(
+                                    &engine,
+                                    &transfers,
+                                    path,
+                                    &dir,
+                                    if moving { "move" } else { "copy" },
+                                    conflict,
+                                );
+                            }
+                        },
+                    );
+                    match shell::drag::register_drop_target(hwnd, handler) {
+                        Ok(registration) => {
+                            // 注册对象与窗口同生命周期；进程退出时由系统回收。
+                            std::mem::forget(registration);
+                        }
+                        Err(e) => eprintln!("注册拖入目标失败，拖入功能禁用：{e}"),
+                    }
+                }
+            }
+            Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             list_dir,
@@ -825,7 +1092,12 @@ fn main() {
             transfer_pause,
             transfer_resume,
             transfer_cancel,
-            transfer_move
+            transfer_move,
+            paste_paths,
+            clipboard_read_files,
+            clipboard_write_files,
+            set_drop_policy,
+            drag_start
         ])
         .run(tauri::generate_context!())
         .expect("failed to run AI Explorer");

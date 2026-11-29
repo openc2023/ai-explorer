@@ -246,6 +246,26 @@
     return invoke(command, { id });
   }
 
+  async function apiClipboardRead() {
+    if (!isDesktop) return [];
+    return invoke("clipboard_read_files");
+  }
+
+  async function apiClipboardWrite(paths) {
+    if (!isDesktop) return;
+    return invoke("clipboard_write_files", { paths });
+  }
+
+  async function apiPaste(paths, dstDir, mode, policy) {
+    if (!isDesktop) throw new Error("浏览器预览模式没有真实粘贴");
+    return invoke("paste_paths", { paths, dstDir, mode, policy });
+  }
+
+  async function apiDragStart(paths) {
+    if (!isDesktop) return;
+    return invoke("drag_start", { paths });
+  }
+
   async function apiRename(path, newName) {
     if (!isDesktop) {
       await new Promise((r) => setTimeout(r, 40));
@@ -1010,6 +1030,17 @@
       (entry.hidden ? " hidden-entry" : "");
     row.dataset.index = String(index);
 
+    if (isDesktop) {
+      // 交给原生 OLE 拖拽：WebView 自己的 HTML5 拖拽会与 Explorer 不兼容。
+      row.draggable = true;
+      row.addEventListener("dragstart", (ev) => {
+        ev.preventDefault();
+        apiDragStart([joinPath(p.path, entry.name)]).catch((err) => {
+          flash(`发起拖拽失败：${err && err.message ? err.message : err}`);
+        });
+      });
+    }
+
     const ico = makeIcon(entry);
 
     const name = document.createElement("span");
@@ -1706,35 +1737,106 @@
     clipboard.mode = "copy";
     clipboard.kind = e.kind;
     renderStatus();
+    // 同步写系统剪贴板，资源管理器可以直接粘贴；失败不影响应用内剪贴板。
+    apiClipboardWrite([clipboard.path]).catch((err) => {
+      flash(`写系统剪贴板失败：${err && err.message ? err.message : err}`);
+    });
   }
 
-  async function pasteInto(p) {
-    if (!clipboard.path) return;
-    const src = clipboard.path;
-    const name = src.split(/[\\/]/).pop() || src;
+  /** 冲突询问对话框：返回 overwrite / skip / rename，取消返回 null。 */
+  function askConflict(conflicts) {
+    return new Promise((resolve) => {
+      const backdrop = document.createElement("div");
+      backdrop.className = "conflict-backdrop";
+      const preview = conflicts
+        .slice(0, 5)
+        .map((p) => escapeHtml(p.split(/[\\/]/).pop() || p))
+        .join("、");
+      backdrop.innerHTML = `
+        <div class="conflict-dialog" role="dialog" aria-modal="true">
+          <h3>目标已存在同名项</h3>
+          <p class="muted">${conflicts.length} 项冲突：${preview}${conflicts.length > 5 ? " …" : ""}</p>
+          <div class="conflict-actions">
+            <button data-policy="overwrite">覆盖</button>
+            <button data-policy="skip">跳过</button>
+            <button data-policy="rename" class="primary">重命名</button>
+            <button data-policy="" class="muted">取消</button>
+          </div>
+        </div>`;
+      const finish = (value) => {
+        backdrop.remove();
+        document.removeEventListener("keydown", onKey, true);
+        resolve(value);
+      };
+      const onKey = (ev) => {
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          finish(null);
+        }
+      };
+      backdrop.addEventListener("click", (ev) => {
+        if (ev.target === backdrop) return finish(null);
+        const btn = ev.target.closest("button[data-policy]");
+        if (!btn) return;
+        finish(btn.dataset.policy || null);
+      });
+      document.addEventListener("keydown", onKey, true);
+      document.body.appendChild(backdrop);
+    });
+  }
+
+  async function pastePaths(p, paths, mode) {
+    if (!paths.length) return;
+    const existing = new Set(p.entries.map((e) => e.name));
+    const undoable = paths.filter((path) => {
+      const name = path.split(/[\\/]/).pop() || path;
+      return !existing.has(name);
+    });
     try {
-      if (clipboard.mode === "move") {
-        await apiTransferMove(src, p.path);
-        clipboard.path = null;
-        pushUndo({
-          label: `移动 ${name}`,
-          run: () => apiMove(joinPath(p.path, name), parentOf(src), "rename"),
-        });
+      let result = await apiPaste(paths, p.path, mode, "ask");
+      if (result.askRequired) {
+        const policy = await askConflict(result.conflicts);
+        if (!policy) return;
+        result = await apiPaste(paths, p.path, mode, policy);
+      }
+      if (result.taskIds && result.taskIds.length) {
         showTransfers();
-        flash(`已加入移动队列：${name}`);
-      } else {
-        await apiTransferStart(src, p.path);
-        pushUndo({
-          label: `复制 ${name}`,
-          run: () => apiDelete(joinPath(p.path, name), false),
-        });
-        showTransfers();
-        flash(`已加入复制队列：${name}`);
+        flash(`已加入${mode === "move" ? "移动" : "复制"}队列：${paths.length} 项`);
+        for (const path of undoable) {
+          const name = path.split(/[\\/]/).pop() || path;
+          const target = joinPath(p.path, name);
+          pushUndo(
+            mode === "move"
+              ? { label: `移动 ${name}`, run: () => apiMove(target, parentOf(path), "rename") }
+              : { label: `复制 ${name}`, run: () => apiDelete(target, false) }
+          );
+        }
+        if (mode === "move") clipboard.path = null;
       }
       reloadPane(p);
     } catch (err) {
       fail(p, err);
     }
+  }
+
+  async function pasteInto(p) {
+    // 优先读系统剪贴板（与资源管理器互通）；没有文件时退回应用内剪贴板。
+    let paths = [];
+    try {
+      paths = await apiClipboardRead();
+    } catch (err) {
+      flash(`读系统剪贴板失败：${err && err.message ? err.message : err}`);
+    }
+    if (!paths.length && clipboard.path) paths = [clipboard.path];
+    if (!paths.length) {
+      flash("剪贴板里没有文件");
+      return;
+    }
+    const internalMatch =
+      clipboard.path && paths.some((path) => path.toLowerCase() === clipboard.path.toLowerCase());
+    const mode = internalMatch && clipboard.mode === "move" ? "move" : "copy";
+    await pastePaths(p, paths, mode);
   }
 
   async function deleteSelected(p, permanent = false) {

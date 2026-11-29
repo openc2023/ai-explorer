@@ -31,6 +31,48 @@ pub enum Conflict {
     Rename,
 }
 
+/// 面向 UI/剪贴板/拖拽的四种冲突策略。
+///
+/// `Ask` 表示必须先让用户选择；它没有对应的自动行为，调用方在提交传输前
+/// 应先用 [`ConflictPolicy::concrete`] 判断，为 `None` 时弹窗询问。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictPolicy {
+    Ask,
+    Overwrite,
+    Skip,
+    Rename,
+}
+
+impl ConflictPolicy {
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "overwrite" => Self::Overwrite,
+            "skip" => Self::Skip,
+            "ask" => Self::Ask,
+            _ => Self::Rename,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Overwrite => "overwrite",
+            Self::Skip => "skip",
+            Self::Rename => "rename",
+        }
+    }
+
+    /// 可直接执行的策略；`Ask` 返回 `None`。
+    pub fn concrete(self) -> Option<Conflict> {
+        match self {
+            Self::Ask => None,
+            Self::Overwrite => Some(Conflict::Overwrite),
+            Self::Skip => Some(Conflict::Skip),
+            Self::Rename => Some(Conflict::Rename),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Spec {
     pub src: PathBuf,
@@ -287,7 +329,12 @@ fn part_path(target: &Path, id: u64) -> PathBuf {
     target.with_file_name(format!("{name}.ae-part-{id}"))
 }
 
-fn resolve_target(dir: &Path, name: &std::ffi::OsStr, conflict: Conflict) -> Result<Option<PathBuf>, String> {
+/// 按冲突策略计算最终目标路径；`Skip` 且已存在时返回 `None`。
+pub fn resolve_target(
+    dir: &Path,
+    name: &std::ffi::OsStr,
+    conflict: Conflict,
+) -> Result<Option<PathBuf>, String> {
     let base = dir.join(name);
     if !base.exists() {
         return Ok(Some(base));
@@ -1217,6 +1264,35 @@ fn move_file_once(
         .delete()
         .map_err(|e| format!("删除源文件失败：{e}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+
+    #[test]
+    fn ask_requires_a_decision_and_others_are_concrete() {
+        assert_eq!(ConflictPolicy::Ask.concrete(), None);
+        assert_eq!(
+            ConflictPolicy::Overwrite.concrete(),
+            Some(Conflict::Overwrite)
+        );
+        assert_eq!(ConflictPolicy::Skip.concrete(), Some(Conflict::Skip));
+        assert_eq!(ConflictPolicy::Rename.concrete(), Some(Conflict::Rename));
+    }
+
+    #[test]
+    fn policy_strings_roundtrip_and_default_to_rename() {
+        for policy in [
+            ConflictPolicy::Ask,
+            ConflictPolicy::Overwrite,
+            ConflictPolicy::Skip,
+            ConflictPolicy::Rename,
+        ] {
+            assert_eq!(ConflictPolicy::parse(policy.as_str()), policy);
+        }
+        assert_eq!(ConflictPolicy::parse("unknown"), ConflictPolicy::Rename);
+    }
 }
 
 #[cfg(test)]

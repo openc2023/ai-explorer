@@ -8,7 +8,7 @@
 cd C:\Users\USER\Downloads\esp32\ai-explorer
 $env:CARGO_HOME = "$PWD\.toolchain\cargo"; $env:PATH = "$env:CARGO_HOME\bin;$env:PATH"
 $env:TEMP = "$PWD\tmp"; $env:TMP = $env:TEMP
-cargo test            # 107 passed / 0 failed / 4 ignored
+cargo test            # 111 passed / 0 failed / 4 ignored
 ```
 
 | 关注点 | 覆盖 | 位置 |
@@ -35,10 +35,13 @@ cargo test            # 107 passed / 0 failed / 4 ignored
 | 目录移动两阶段 | 复制校验后删源；复制失败保留源；崩溃后按记录恢复；目标被篡改阻断删源；目标缺失阻断；源已删时恢复幂等 | `transfer/tests/move.rs`（18 例） |
 | 强杀恢复 | 子进程 `TerminateProcess` 后，日志可能停在复制途中或删源前；恢复重新扫描源目录补齐剩余文件并完成删源 | `move_probe` 二进制 + `transfer/tests/move.rs`（强杀、中断续复制各 1 例） |
 | 日志损坏 | 非法 JSON、真实日志截断均拒绝恢复，源与已复制目标不破坏 | `transfer/tests/move.rs`（2 例） |
+| 系统剪贴板 | CF_HDROP 头偏移/宽字符/多文件/双 NUL 编码；真实剪贴板读写需桌面实机 | `shell` 单元 2 例 |
+| 四种冲突策略 | ask/overwrite/skip/rename 解析与具体策略映射；ask 不自动执行、由 UI 选择后重提 | `transfer` 单元 2 例 + `paste_paths` |
+| OLE 拖拽 | `IDropTarget` 注册、`DoDragDrop` + `IDataObject`/`IDropSource` 编译通过；与 Explorer/桌面互拖未自动化 | 需桌面实机 |
 | 回收站官方接口 | 探针门控：探针失败返回 Unavailable，由调用方回退 | `winrecycle` 2 单元 + 3 ignored 端到端 |
 | 内存增长 | 目录缓存 LRU 12、单目录上限 20 万 | `vfs` 常量 + 代码审查（**未实测 RSS**） |
 
-**尚未自动化**：远程断开（SMB/SFTP 还没实现）、多窗口（GUI）、真实系统回收站写入（受限会话无法写 `$Recycle.Bin`）。路径分类的真实映射网络盘/U 盘需在用户桌面环境挂载后验证；分类逻辑本身用注入的驱动器类型覆盖了 `DRIVE_REMOTE`/`DRIVE_REMOVABLE`。磁盘满用注入写入器模拟，未在真实满盘卷上跑；断电/蓝屏恢复未覆盖（只覆盖进程被 `TerminateProcess` 强杀）。
+**尚未自动化**：远程断开（SMB/SFTP 还没实现）、多窗口（GUI）、真实系统回收站写入（受限会话无法写 `$Recycle.Bin`）。路径分类的真实映射网络盘/U 盘需在用户桌面环境挂载后验证；分类逻辑本身用注入的驱动器类型覆盖了 `DRIVE_REMOTE`/`DRIVE_REMOVABLE`。磁盘满用注入写入器模拟，未在真实满盘卷上跑；断电/蓝屏恢复未覆盖（只覆盖进程被 `TerminateProcess` 强杀）。系统剪贴板/拖拽的跨进程互通（Explorer 粘贴、Explorer ↔ 本程序拖拽）必须桌面实机验证；本会话不启动 GUI。
 
 ## 二、人工清单（一次跑完，不必每个功能都找我）
 

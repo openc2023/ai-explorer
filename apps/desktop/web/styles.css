@@ -63,6 +63,8 @@
   --ico-bg: 16%;
   --ico-border: 34%;
   --overlay-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  --backdrop: rgba(0, 0, 0, 0.45);
+  --on-accent: #fff;
 }
 
 /* ---------- 主题：slate（暖中性深色） ---------- */
@@ -1128,4 +1130,67 @@ button:focus-visible,
   margin: 0 auto;
   border-radius: 4px;
   background: var(--panel-2);
+}
+
+/* ---------- 冲突询问 ---------- */
+
+.conflict-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: var(--backdrop);
+  display: grid;
+  place-items: center;
+}
+
+.conflict-dialog {
+  width: min(480px, 88vw);
+  background: var(--panel-2);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: calc(var(--radius) + 2px);
+  box-shadow: var(--overlay-shadow);
+  padding: 18px 20px;
+  font: 13px var(--sans);
+}
+
+.conflict-dialog h3 {
+  margin: 0 0 6px;
+  font-size: 15px;
+}
+
+.conflict-dialog p {
+  margin: 0 0 14px;
+  line-height: 1.5;
+}
+
+.conflict-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.conflict-actions button {
+  min-width: 72px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--fg);
+  font: 12px var(--sans);
+  cursor: pointer;
+}
+
+.conflict-actions button:hover {
+  border-color: var(--accent-line);
+}
+
+.conflict-actions button.primary {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--on-accent);
+}
+
+.conflict-actions button.muted {
+  color: var(--muted);
 }
