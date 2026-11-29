@@ -231,3 +231,4 @@ AI Explorer
 - OneCommander 的使用教训：功能强大但集成方式带来的卡顿与稳定性问题，是我们要绕开的坑。
 - Tauri：系统 WebView 省体积，不代表省内存。
 - Microsoft Learn：Shell 扩展 DLL 加载进 Explorer 进程带来的稳定性风险，是我们"独立进程 + 可选入口"设计的依据。
+- Yazi（MIT）：分块加载、页码级预载、micro/macro 双池调度、可丢弃任务等设计值得借鉴；但其 crate 与终端 UI/Lua 耦合、无 SMB、插件在进程内运行，因此**不依赖、不 fork**。详见 [`RESEARCH-yazi.md`](RESEARCH-yazi.md) 与 [`adr/0003-no-yazi-fork.md`](adr/0003-no-yazi-fork.md)。

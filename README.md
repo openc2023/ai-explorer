@@ -21,6 +21,8 @@
 | [`docs/adr/0001-ai-is-optional.md`](docs/adr/0001-ai-is-optional.md) | 决策记录：AI 为可选增强层（R1–R6 规则、边界清单、反例、CI 验证） |
 | [`docs/PLUGINS.md`](docs/PLUGINS.md) | 插件规格：清单字段、权限作用域、生命周期、进程限额、共享内存、版本策略、冻结范围、自证计划 |
 | [`docs/adr/0002-plugins-from-v1.md`](docs/adr/0002-plugins-from-v1.md) | 决策记录：插件从第一版预留，但只冻结自证过的接口 |
+| [`docs/RESEARCH-yazi.md`](docs/RESEARCH-yazi.md) | Yazi 评估：逐条核对、"crate 不可当库"的依赖证据、该抄与不该抄、3 天研读计划 |
+| [`docs/adr/0003-no-yazi-fork.md`](docs/adr/0003-no-yazi-fork.md) | 决策记录：不依赖、不 fork Yazi，只借鉴调度与预载设计 |
 
 ## 目录结构（规划）
 
