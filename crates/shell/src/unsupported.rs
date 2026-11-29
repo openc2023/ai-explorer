@@ -29,6 +29,13 @@ pub fn reveal_in_explorer(_path: &std::path::Path) -> Result<(), ShellError> {
     Err(ShellError::Unsupported)
 }
 
+pub fn run_self_elevated(
+    _args: &[String],
+    _timeout: std::time::Duration,
+) -> Result<u32, ShellError> {
+    Err(ShellError::Unsupported)
+}
+
 pub mod drag {
     use super::*;
 

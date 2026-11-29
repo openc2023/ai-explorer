@@ -120,6 +120,15 @@ struct AppState {
     drop_seq: Arc<AtomicU64>,
     /// 已注册监视的目录（小写），超过上限时回收最旧的。
     watched_dirs: Arc<Mutex<Vec<String>>>,
+    /// 全盘秒搜（MFT）索引，按盘符；首次使用时从磁盘缓存懒加载。
+    mft: Arc<MftState>,
+}
+
+#[derive(Default)]
+struct MftState {
+    loaded: std::sync::Once,
+    drives: std::sync::RwLock<Vec<Arc<mft::MftIndex>>>,
+    building: std::sync::atomic::AtomicBool,
 }
 
 /// 把一次阻塞操作放进资源池执行，并施加超时。
@@ -1007,6 +1016,241 @@ fn paste_paths(
 #[tauri::command(async)]
 fn open_path(path: String) -> Result<(), String> {
     shell::open_path(std::path::Path::new(&path)).map_err(|e| e.to_string())
+}
+
+// ---------------- 全盘秒搜（MFT） ----------------
+
+fn mft_dir() -> PathBuf {
+    app_local_dir().join("mft")
+}
+
+fn mft_dump_main() -> Option<i32> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) != Some("--mft-dump") || args.len() < 4 {
+        return None;
+    }
+    let out = PathBuf::from(&args[args.len() - 1]);
+    let mut failed = 0;
+    for d in &args[2..args.len() - 1] {
+        let Some(letter) = d.chars().next() else { continue };
+        let result = mft::build(letter).and_then(|idx| idx.save(&out.join(format!("{letter}.mft"))));
+        if let Err(e) = result {
+            let _ = std::fs::write(out.join(format!("{letter}.err")), e);
+            failed += 1;
+        }
+    }
+    Some(failed)
+}
+
+fn mft_load_dir() -> Vec<Arc<mft::MftIndex>> {
+    let mut list = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(mft_dir()) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.extension().and_then(|x| x.to_str()) == Some("mft") {
+                if let Ok(idx) = mft::MftIndex::load(&p) {
+                    list.push(Arc::new(idx));
+                }
+            }
+        }
+    }
+    list.sort_by(|a, b| a.root().cmp(b.root()));
+    list
+}
+
+fn mft_ensure_loaded(m: &MftState) {
+    m.loaded.call_once(|| {
+        let list = mft_load_dir();
+        if let Ok(mut w) = m.drives.write() {
+            *w = list;
+        }
+    });
+}
+
+/// 本机本地盘符（固定盘）。非 NTFS 的会在导出时报错并跳过。
+fn ntfs_drives() -> Vec<char> {
+    let mut out = Vec::new();
+    for c in 'A'..='Z' {
+        let root = format!("{c}:\\");
+        let p = std::path::Path::new(&root);
+        // 先用 GetDriveType 排除网络盘/U 盘（瞬时），再探测存在（避免碰慢速介质）。
+        if platform::classify(p) != platform::PathClass::Local || !p.exists() {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MftDrive {
+    root: String,
+    count: usize,
+    built_at_ms: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MftStatusDto {
+    elevated: bool,
+    building: bool,
+    drives: Vec<MftDrive>,
+    available: Vec<String>,
+}
+
+fn mft_status_of(m: &MftState) -> Result<MftStatusDto, String> {
+    mft_ensure_loaded(m);
+    let drives = m
+        .drives
+        .read()
+        .map_err(|e| e.to_string())?
+        .iter()
+        .map(|i| MftDrive {
+            root: i.root().to_string(),
+            count: i.len(),
+            built_at_ms: i.built_at_ms,
+        })
+        .collect();
+    Ok(MftStatusDto {
+        elevated: mft::is_elevated(),
+        building: m.building.load(Ordering::Acquire),
+        drives,
+        available: ntfs_drives().into_iter().map(|c| format!("{c}:")).collect(),
+    })
+}
+
+#[tauri::command(async)]
+fn mft_status(state: State<'_, AppState>) -> Result<MftStatusDto, String> {
+    mft_status_of(&state.mft)
+}
+
+/// 建立 / 重建全盘索引。未提权时弹一次 UAC，由提权子进程导出后主程序加载；主程序始终普通权限。
+#[tauri::command]
+async fn mft_build(
+    state: State<'_, AppState>,
+    drives: Option<Vec<String>>,
+) -> Result<MftStatusDto, String> {
+    let m = state.mft.clone();
+    if m.building.swap(true, Ordering::AcqRel) {
+        return Err("全盘索引正在建立".into());
+    }
+    let letters: Vec<char> = match drives {
+        Some(d) if !d.is_empty() => d.iter().filter_map(|s| s.chars().next()).collect(),
+        _ => ntfs_drives(),
+    };
+    let m2 = m.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let dir = mft_dir();
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        for c in &letters {
+            let _ = std::fs::remove_file(dir.join(format!("{c}.err")));
+        }
+        if mft::is_elevated() {
+            for c in &letters {
+                if let Err(e) = mft::build(*c).and_then(|i| i.save(&dir.join(format!("{c}.mft")))) {
+                    let _ = std::fs::write(dir.join(format!("{c}.err")), e);
+                }
+            }
+        } else {
+            let mut args = vec!["--mft-dump".to_string()];
+            args.extend(letters.iter().map(|c| c.to_string()));
+            args.push(dir.display().to_string());
+            shell::run_self_elevated(&args, Duration::from_secs(600))
+                .map_err(|e| e.to_string())?;
+        }
+        let errs: Vec<String> = letters
+            .iter()
+            .filter_map(|c| {
+                std::fs::read_to_string(dir.join(format!("{c}.err")))
+                    .ok()
+                    .map(|e| format!("{c}: {e}"))
+            })
+            .collect();
+        let list = mft_load_dir();
+        m2.loaded.call_once(|| {});
+        *m2.drives.write().map_err(|e| e.to_string())? = list;
+        if errs.is_empty() {
+            Ok(())
+        } else {
+            Err(errs.join("；"))
+        }
+    })
+    .await
+    .map_err(|e| e.to_string());
+    m.building.store(false, Ordering::Release);
+    result??;
+    mft_status_of(&m)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MftHitDto {
+    path: String,
+    name: String,
+    is_dir: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MftSearchDto {
+    hits: Vec<MftHitDto>,
+    total: usize,
+    elapsed_ms: u64,
+    indexed: usize,
+}
+
+/// 在全部已加载的盘里查询；`scope` 给出时只返回该路径下的结果。
+#[tauri::command(async)]
+fn mft_search(
+    state: State<'_, AppState>,
+    query: String,
+    include_hidden: Option<bool>,
+    scope: Option<String>,
+    limit: Option<usize>,
+) -> Result<MftSearchDto, String> {
+    mft_ensure_loaded(&state.mft);
+    let t = std::time::Instant::now();
+    let limit = limit.unwrap_or(500).clamp(1, 5000);
+    let scope = scope.map(|s| format!("{}\\", s.to_lowercase().trim_end_matches('\\')));
+    let drives = state.mft.drives.read().map_err(|e| e.to_string())?.clone();
+    let mut hits = Vec::new();
+    let mut total = 0;
+    let mut indexed = 0;
+    for idx in drives {
+        indexed += idx.len();
+        if let Some(sc) = &scope {
+            if !sc.starts_with(&idx.root().to_lowercase()) {
+                continue;
+            }
+        }
+        // 有范围时多取一些再按前缀过滤。
+        let want = if scope.is_some() { limit * 20 } else { limit };
+        let (h, n) = idx.query(&query, include_hidden.unwrap_or(false), want);
+        if scope.is_none() {
+            total += n;
+        }
+        for hit in h {
+            let p = hit.path.display().to_string();
+            if let Some(sc) = &scope {
+                if !p.to_lowercase().starts_with(sc.as_str()) {
+                    continue;
+                }
+            }
+            if hits.len() < limit {
+                hits.push(MftHitDto { path: p, name: hit.name, is_dir: hit.is_dir });
+            }
+        }
+    }
+    if scope.is_some() {
+        total = hits.len();
+    }
+    Ok(MftSearchDto {
+        hits,
+        total,
+        elapsed_ms: t.elapsed().as_millis() as u64,
+        indexed,
+    })
 }
 
 /// 系统右键菜单（资源管理器同款，含第三方扩展）。在隔离子进程里弹出，扩展崩溃/挂死不影响主窗口。
@@ -2022,6 +2266,10 @@ fn main() {
     if let Some(code) = shell::ctxmenu::helper_main() {
         std::process::exit(code);
     }
+    // 全盘索引提权子进程：`--mft-dump <盘符…> <输出目录>`，导出完即退出。
+    if let Some(code) = mft_dump_main() {
+        std::process::exit(code);
+    }
     let host = PluginHost::discover(plugin_root(), plugin_scope())
         .expect("初始化插件宿主失败（检查 %APPDATA%\\AIExplorer\\plugins）");
 
@@ -2062,6 +2310,7 @@ fn main() {
             drop_zones: std::sync::Arc::new(Mutex::new(Vec::new())),
             pending_drops: std::sync::Arc::new(Mutex::new(Vec::new())),
             drop_seq: std::sync::Arc::new(AtomicU64::new(1)),
+            mft: Arc::new(MftState::default()),
             watched_dirs: std::sync::Arc::new(Mutex::new(Vec::new())),
         })
         .setup(move |app| {
@@ -2137,6 +2386,9 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            mft_status,
+            mft_build,
+            mft_search,
             shell_menu,
             shell_properties,
             list_dir,

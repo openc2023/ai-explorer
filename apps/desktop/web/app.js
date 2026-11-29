@@ -367,6 +367,30 @@
     return invoke("search_close", { id });
   }
 
+  // 全盘秒搜（MFT 索引）。浏览器预览模式给假数据，方便看界面。
+  async function apiMftStatus() {
+    if (!isDesktop)
+      return { elevated: false, building: false, drives: [{ root: "C:\\", count: 812345, builtAtMs: Date.now() - 3600e3 }], available: ["C:", "D:"] };
+    return invoke("mft_status");
+  }
+
+  async function apiMftBuild() {
+    if (!isDesktop) throw new Error("浏览器预览模式不能建立全盘索引");
+    return invoke("mft_build", {});
+  }
+
+  async function apiMftSearch(query, includeHidden, scope) {
+    if (!isDesktop) {
+      const names = ["README.md", "app.js", "styles.css", "main.rs", "Cargo.toml", "notes", "report-2026.docx"];
+      const q = query.toLowerCase();
+      const hits = names
+        .filter((n) => n.toLowerCase().includes(q.split(" ")[0]))
+        .map((n) => ({ name: n, path: `C:\\Users\\demo\\Projects\\${n}`, isDir: !n.includes(".") }));
+      return { hits, total: hits.length, elapsedMs: 3, indexed: 812345 };
+    }
+    return invoke("mft_search", { query, includeHidden, scope: scope || null, limit: 500 });
+  }
+
   async function apiThumbnail(path, size, token) {
     if (!isDesktop) return null;
     return invoke("thumbnail", { path, size, token });
@@ -2789,6 +2813,7 @@
       ["Ctrl+T / Ctrl+W", "新建 / 关闭标签页"],
       ["Ctrl+\\ / Tab", "双栏 / 切换焦点"],
       ["Ctrl+M", "列表 / 多列视图"],
+      ["Ctrl+Shift+F", "全盘秒搜（MFT 索引）"],
       ["Ctrl+F", "搜索当前目录"],
       ["Ctrl+L", "编辑地址栏"],
       ["Ctrl+H", "显示 / 隐藏文件"],
@@ -3040,13 +3065,87 @@
 
   // ---------------- 文件名搜索 ----------------
 
-  const searchState = { id: null, since: 0, timer: null, root: null, query: "" };
+  const searchState = { id: null, since: 0, timer: null, root: null, query: "", mode: "dir", seq: 0, cursor: -1 };
 
-  function openSearch(root) {
+  function setSearchMode(mode) {
+    searchState.mode = mode;
+    for (const b of document.querySelectorAll("[data-search-mode]")) {
+      b.classList.toggle("active", b.dataset.searchMode === mode);
+    }
+    const input = $("#search-input");
+    if (input) {
+      input.placeholder =
+        mode === "all"
+          ? "全盘搜索：多个关键词用空格分隔，支持 * ?"
+          : "搜索当前目录（支持 * ?）";
+    }
+    if (mode === "all") refreshMftStatus();
+    else setSearchStatus(`在 ${searchState.root} 中搜索`);
+    if (input && input.value.trim()) runSearch();
+  }
+
+  function fmtAge(ms) {
+    const m = Math.max(0, Math.round((Date.now() - ms) / 60000));
+    if (m < 1) return "刚刚";
+    if (m < 60) return `${m} 分钟前`;
+    const h = Math.round(m / 60);
+    if (h < 48) return `${h} 小时前`;
+    return `${Math.round(h / 24)} 天前`;
+  }
+
+  async function refreshMftStatus() {
+    try {
+      const st = await apiMftStatus();
+      searchState.mft = st;
+      const box = $("#search-results");
+      if (!st.drives.length) {
+        setSearchStatus("尚未建立全盘索引");
+        if (box && !$("#search-input").value.trim()) {
+          box.innerHTML = "";
+          const tip = document.createElement("div");
+          tip.className = "search-empty";
+          tip.innerHTML =
+            "<p>全盘秒搜读取 NTFS 主文件表（MFT），百万文件一秒内出结果。</p>" +
+            "<p>建立索引需要<b>一次</b>管理员授权（UAC）；之后本程序仍以普通权限运行。</p>";
+          const btn = document.createElement("button");
+          btn.className = "btn-primary";
+          btn.textContent = `建立全盘索引（${st.available.join(" ") || "本地盘"}）`;
+          btn.addEventListener("click", buildMft);
+          tip.appendChild(btn);
+          box.appendChild(tip);
+        }
+        return;
+      }
+      const n = st.drives.reduce((a, d) => a + d.count, 0);
+      const oldest = Math.min(...st.drives.map((d) => d.builtAtMs));
+      setSearchStatus(
+        `全盘索引 ${st.drives.map((d) => d.root.replace("\\", "")).join(" ")} · ${n.toLocaleString()} 项 · ${fmtAge(oldest)}建立`
+      );
+    } catch (err) {
+      setSearchStatus(`全盘索引不可用：${err && err.message ? err.message : err}`);
+    }
+  }
+
+  async function buildMft() {
+    setSearchStatus("正在建立全盘索引（请在 UAC 弹窗中允许）…");
+    try {
+      await apiMftBuild();
+      flash("全盘索引已建立");
+    } catch (err) {
+      flash(`建立全盘索引：${err && err.message ? err.message : err}`);
+    }
+    const box = $("#search-results");
+    if (box) box.innerHTML = "";
+    await refreshMftStatus();
+    if ($("#search-input").value.trim()) runSearch();
+  }
+
+  function openSearch(root, mode) {
     const panel = $("#search-panel");
     if (!panel) return;
     stopSearch(true);
     searchState.root = root || activePath();
+    searchState.cursor = -1;
     searchState.query = "";
     searchState.since = 0;
     panel.classList.remove("hidden");
@@ -3057,7 +3156,7 @@
       input.value = "";
       input.focus();
     }
-    setSearchStatus(`在 ${searchState.root} 中搜索`);
+    setSearchMode(mode || searchState.mode || "dir");
   }
 
   function setSearchStatus(text) {
@@ -3095,7 +3194,27 @@
     stopSearch(true);
     searchState.query = query;
     searchState.since = 0;
+    searchState.cursor = -1;
     const results = $("#search-results");
+    if (searchState.mode === "all") {
+      const seq = ++searchState.seq;
+      try {
+        const r = await apiMftSearch(query, state.showHidden, null);
+        if (seq !== searchState.seq) return;
+        if (results) results.innerHTML = "";
+        if (!r.indexed) {
+          refreshMftStatus();
+          return;
+        }
+        appendSearchHits(r.hits.map((h) => ({ name: h.name, path: h.path, is_dir: h.isDir })));
+        setSearchStatus(
+          `${r.total.toLocaleString()} 个结果${r.total > r.hits.length ? `（显示前 ${r.hits.length}）` : ""} · ${r.elapsedMs} ms · 索引 ${r.indexed.toLocaleString()} 项`
+        );
+      } catch (err) {
+        setSearchStatus(`搜索失败：${err && err.message ? err.message : err}`);
+      }
+      return;
+    }
     if (results) results.innerHTML = "";
     setSearchStatus("搜索中…");
     try {
@@ -3150,17 +3269,28 @@
       path.textContent = hit.path;
       row.append(ico, name, path);
       row.title = hit.path;
-      row.addEventListener("click", () => {
-        if (hit.is_dir) {
-          navigate(hit.path);
-        } else {
-          state.pendingSelect = { parent: parentOf(hit.path), name: hit.name };
-          navigate(parentOf(hit.path));
-        }
-        closeSearch();
-      });
+      row._hit = hit;
+      row.addEventListener("click", () => openSearchHit(hit));
       box.appendChild(row);
     }
+  }
+
+  function openSearchHit(hit) {
+    if (hit.is_dir) {
+      navigate(hit.path);
+    } else {
+      state.pendingSelect = { parent: parentOf(hit.path), name: hit.name };
+      navigate(parentOf(hit.path));
+    }
+    closeSearch();
+  }
+
+  function moveSearchCursor(delta) {
+    const rows = [...document.querySelectorAll("#search-results .search-row")];
+    if (!rows.length) return;
+    searchState.cursor = Math.max(0, Math.min(rows.length - 1, searchState.cursor + delta));
+    rows.forEach((r, i) => r.classList.toggle("cursor", i === searchState.cursor));
+    rows[searchState.cursor].scrollIntoView({ block: "nearest" });
   }
 
   // ---------------- 键盘 ----------------
@@ -3210,7 +3340,7 @@
     }
     if (e.ctrlKey && e.key.toLowerCase() === "f") {
       e.preventDefault();
-      openSearch(activePath());
+      openSearch(activePath(), e.shiftKey ? "all" : "dir");
       return;
     }
     if (e.ctrlKey && e.key.toLowerCase() === "d") {
@@ -3502,14 +3632,37 @@
         searchDebounce = setTimeout(runSearch, 300);
       });
       searchInput.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
           e.preventDefault();
+          moveSearchCursor(e.key === "ArrowDown" ? 1 : -1);
+        } else if (e.key === "Tab") {
+          e.preventDefault();
+          setSearchMode(searchState.mode === "all" ? "dir" : "all");
+        } else if (e.key === "Enter") {
+          e.preventDefault();
+          const rows = document.querySelectorAll("#search-results .search-row");
+          if (searchState.cursor >= 0 && rows[searchState.cursor]) {
+            const hit = rows[searchState.cursor]._hit;
+            if (e.ctrlKey && hit) {
+              apiReveal(hit.path).catch(() => {});
+            } else if (hit) {
+              openSearchHit(hit);
+            }
+            return;
+          }
           if (searchDebounce) clearTimeout(searchDebounce);
           runSearch();
         } else if (e.key === "Escape") {
           e.preventDefault();
           closeSearch();
         }
+      });
+    }
+    for (const b of document.querySelectorAll("[data-search-mode]")) {
+      b.addEventListener("click", () => {
+        setSearchMode(b.dataset.searchMode);
+        const input = $("#search-input");
+        if (input) input.focus();
       });
     }
     const searchClose = $("#search-close");

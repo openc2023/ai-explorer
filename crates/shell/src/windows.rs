@@ -229,6 +229,54 @@ pub fn open_path(path: &Path) -> Result<(), ShellError> {
     }
 }
 
+// ---------------- 一次性提权子进程 ----------------
+
+/// 以管理员身份运行本程序自身（弹 UAC），等待其退出并返回退出码。
+/// 只用于“建立全盘索引”这类一次性任务：主程序始终保持普通权限。
+pub fn run_self_elevated(args: &[String], timeout: Duration) -> Result<u32, ShellError> {
+    use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{GetExitCodeProcess, TerminateProcess, WaitForSingleObject};
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+    let exe = std::env::current_exe().map_err(|e| ShellError::Os(e.to_string()))?;
+    let wexe: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+    let line = args
+        .iter()
+        .map(|a| format!("\"{}\"", a.replace('"', "")))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let wargs: Vec<u16> = line.encode_utf16().chain([0]).collect();
+    let verb: Vec<u16> = "runas".encode_utf16().chain([0]).collect();
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(wexe.as_ptr()),
+        lpParameters: PCWSTR(wargs.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    unsafe { ShellExecuteExW(&mut info) }
+        .map_err(|e| ShellError::Os(format!("未获得管理员授权：{e}")))?;
+    let h = info.hProcess;
+    if h.is_invalid() {
+        return Err(ShellError::Os("提权进程句柄无效".into()));
+    }
+    let ms = timeout.as_millis().min(u32::MAX as u128) as u32;
+    let waited = unsafe { WaitForSingleObject(h, ms) };
+    let mut code = 1u32;
+    if waited == WAIT_OBJECT_0 {
+        let _ = unsafe { GetExitCodeProcess(h, &mut code) };
+    } else {
+        let _ = unsafe { TerminateProcess(h, 1) };
+    }
+    let _ = unsafe { CloseHandle(h) };
+    if waited != WAIT_OBJECT_0 {
+        return Err(ShellError::Os("提权任务超时，已结束".into()));
+    }
+    Ok(code)
+}
+
 // ---------------- 在资源管理器中显示 ----------------
 
 pub fn reveal_in_explorer(path: &Path) -> Result<(), ShellError> {

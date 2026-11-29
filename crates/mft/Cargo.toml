@@ -1,0 +1,14 @@
+[package]
+name = "mft"
+description = "全盘秒搜：NTFS MFT 枚举（usn-journal-rs）→ 紧凑内存索引（父下标 + 名称缓冲），二进制落盘"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+search = { path = "../search" }
+
+[target.'cfg(windows)'.dependencies]
+# MIT，https://github.com/wangfu91/usn-journal-rs ，见 docs/REFERENCES.md
+usn-journal-rs = "0.5"

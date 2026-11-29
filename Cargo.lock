@@ -22,6 +22,7 @@ name = "ai-explorer-desktop"
 version = "0.1.0"
 dependencies = [
  "index",
+ "mft",
  "ops",
  "platform",
  "plugin",
@@ -1244,6 +1245,9 @@ name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
+dependencies = [
+ "foldhash",
+]
 
 [[package]]
 name = "heck"
@@ -1894,6 +1898,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "lru"
+version = "0.18.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef9ac18847474e638e3702b76c65d4eb93428471a74778ef0f1be711717f89b5"
+dependencies = [
+ "hashbrown 0.17.2",
+]
+
+[[package]]
 name = "markup5ever"
 version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1917,6 +1930,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "mft"
+version = "0.1.0"
+dependencies = [
+ "search",
+ "usn-journal-rs",
 ]
 
 [[package]]
@@ -3784,6 +3805,19 @@ dependencies = [
  "regex",
  "serde",
  "url",
+]
+
+[[package]]
+name = "usn-journal-rs"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c799efccfd938135749f8e1c5de5c15b3d76edf273f8ab8302aae4436d9992d"
+dependencies = [
+ "bitflags",
+ "log",
+ "lru",
+ "thiserror 2.0.21",
+ "windows",
 ]
 
 [[package]]

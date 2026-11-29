@@ -80,7 +80,7 @@ pub struct ClipboardContent {
 mod windows;
 #[cfg(windows)]
 pub use windows::{
-    open_path, read_clipboard, read_clipboard_files, reveal_in_explorer,
+    open_path, read_clipboard, read_clipboard_files, reveal_in_explorer, run_self_elevated,
     write_clipboard_files, write_clipboard_files_effect,
 };
 
@@ -116,7 +116,7 @@ pub mod ctxmenu {
 mod unsupported;
 #[cfg(not(windows))]
 pub use unsupported::{
-    open_path, read_clipboard, read_clipboard_files, reveal_in_explorer,
+    open_path, read_clipboard, read_clipboard_files, reveal_in_explorer, run_self_elevated,
     write_clipboard_files, write_clipboard_files_effect,
 };
 #[cfg(not(windows))]

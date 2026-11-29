@@ -26,6 +26,7 @@ search = { path = "../../../crates/search" }
 thumbs = { path = "../../../crates/thumbs" }
 watch = { path = "../../../crates/watch" }
 index = { path = "../../../crates/index" }
+mft = { path = "../../../crates/mft" }
 
 [target.'cfg(windows)'.dependencies]
 winrecycle = { path = "../../../crates/winrecycle" }

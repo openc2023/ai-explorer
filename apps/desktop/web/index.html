@@ -70,6 +70,11 @@
         <input id="search-input" type="text" placeholder="搜索当前目录（支持 * ?）" autocomplete="off" spellcheck="false" />
         <button class="preview-close" id="search-close" title="关闭搜索 (Esc)">×</button>
       </div>
+      <div class="search-modes">
+        <button class="search-mode active" data-search-mode="dir" title="Ctrl+F">此目录</button>
+        <button class="search-mode" data-search-mode="all" title="Ctrl+Shift+F">全盘</button>
+        <span class="search-keys">↑↓ 选择 · Enter 打开 · Ctrl+Enter 定位 · Tab 切换</span>
+      </div>
       <div class="search-status" id="search-status"></div>
       <div class="search-results" id="search-results"></div>
     </aside>

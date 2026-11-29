@@ -142,6 +142,15 @@ pub fn matches_name(name: &str, query: &str) -> bool {
     }
 }
 
+/// 名称与查询都已小写时的匹配（热路径，不分配）。
+pub fn matches_lower(name_lower: &str, query_lower: &str) -> bool {
+    if query_lower.contains('*') || query_lower.contains('?') {
+        wildcard_match(name_lower.as_bytes(), query_lower.as_bytes())
+    } else {
+        name_lower.contains(query_lower)
+    }
+}
+
 fn wildcard_match(text: &[u8], pattern: &[u8]) -> bool {
     let (mut t, mut p) = (0usize, 0usize);
     let (mut star, mut mark) = (None, 0usize);
