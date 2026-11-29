@@ -987,11 +987,19 @@ impl Engine {
             let _ = tx.send(Event::Started { id, total: None });
             let events = tx.clone();
             let result = (|| {
-                let journal = move_copy_phase(&spec_copy, cancel, &job_control, |done, total| {
-                    let _ = events.send(Event::Progress { id, done, total });
-                })?;
-                let skipped = finish_move(&journal, cancel, |_, _| {})?;
-                Ok::<Vec<String>, String>(skipped)
+                if spec_copy.src.is_file() {
+                    let total = fs::metadata(&spec_copy.src).ok().map(|m| m.len());
+                    move_file_once(&spec_copy.src, &spec_copy.dst, true, cancel, &job_control, |done| {
+                        let _ = events.send(Event::Progress { id, done, total });
+                    })?;
+                    Ok::<Vec<String>, String>(Vec::new())
+                } else {
+                    let journal = move_copy_phase(&spec_copy, cancel, &job_control, |done, total| {
+                        let _ = events.send(Event::Progress { id, done, total });
+                    })?;
+                    let skipped = finish_move(&journal, cancel, |_, _| {})?;
+                    Ok::<Vec<String>, String>(skipped)
+                }
             })();
 
             match result {
@@ -1012,4 +1020,33 @@ impl Engine {
 
         Ok(Transfer { id, handle, events: rx, control })
     }
+}
+
+
+fn move_file_once(
+    src: &Path,
+    dst: &Path,
+    verify: bool,
+    cancel: &Cancel,
+    control: &Control,
+    on_bytes: impl FnMut(u64),
+) -> Result<(), String> {
+    if dst.exists() {
+        return Err("目标已存在".into());
+    }
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目标目录：{e}"))?;
+    }
+
+    copy_file_to(src, dst, verify, cancel, control, on_bytes)?;
+
+    // 删源前再核对一次内容，避免复制完成后源被改。
+    let src_hash = sha256_file(src)?;
+    let dst_hash = sha256_file(dst)?;
+    if src_hash != dst_hash {
+        return Err("复制后校验失败，保留源文件".into());
+    }
+
+    fs::remove_file(src).map_err(|e| format!("删除源文件失败：{e}"))?;
+    Ok(())
 }

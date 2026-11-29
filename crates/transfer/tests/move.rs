@@ -274,3 +274,38 @@ fn resume_is_idempotent_and_reuses_journal() {
     assert!(!name.is_empty());
     let _ = fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn file_move_through_engine_is_verified() {
+    let dir = scratch("filemove");
+    let src = dir.join("a.bin");
+    fs::write(&src, b"payload").unwrap();
+    let dst = dir.join("out.bin");
+
+    let engine = transfer::Engine::new(Arc::new(Scheduler::new(Config::default())));
+    let spec = MoveSpec {
+        src: src.clone(),
+        dst: dst.clone(),
+        verify: true,
+        force_two_phase: true,
+    };
+    let t = engine.start_move(spec).expect("start");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if Instant::now() > deadline {
+            panic!("文件移动超时");
+        }
+        match t.events.recv_timeout(Duration::from_millis(100)) {
+            Ok(transfer::Event::Done { .. }) => break,
+            Ok(transfer::Event::Failed { error, .. }) => panic!("失败：{error}"),
+            Ok(_) => {}
+            Err(_) => {}
+        }
+    }
+
+    assert!(!src.exists(), "源文件应删除");
+    assert_eq!(fs::read(&dst).unwrap(), b"payload");
+    let _ = fs::remove_dir_all(&dir);
+}

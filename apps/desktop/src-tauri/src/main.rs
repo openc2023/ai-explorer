@@ -692,7 +692,23 @@ fn transfer_move(
     let name = src_path
         .file_name()
         .ok_or_else(|| "源路径没有文件名".to_string())?;
-    let dst = PathBuf::from(&dst_dir).join(name);
+    let mut dst = PathBuf::from(&dst_dir).join(&name);
+    // 目标重名：与资源管理器一致，生成 name (2).ext，不覆盖。
+    if dst.exists() {
+        let text = name.to_string_lossy().into_owned();
+        let (stem, ext) = match text.rfind('.') {
+            Some(i) if i > 0 => (&text[..i], &text[i..]),
+            _ => (text.as_str(), ""),
+        };
+        for n in 2..10_000 {
+            let candidate = PathBuf::from(&dst_dir).join(format!("{stem} ({n}){ext}"));
+            if !candidate.exists() {
+                dst = candidate;
+                break;
+            }
+        }
+    }
+    let dst = dst;
 
     let spec = transfer::MoveSpec {
         src: src_path,

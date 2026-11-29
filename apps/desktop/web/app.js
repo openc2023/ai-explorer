@@ -1714,27 +1714,22 @@
     const name = src.split(/[\\/]/).pop() || src;
     try {
       if (clipboard.mode === "move") {
-        if (clipboard.kind === "dir") {
-          await apiTransferMove(src, p.path);
-          clipboard.path = null;
-          const dest = joinPath(p.path, name);
-          pushUndo({ label: `移动 ${name}`, run: () => apiMove(dest, parentOf(src), "rename") });
-          showTransfers();
-          flash(`已加入移动队列：${name}`);
-        } else {
-          const dest = await apiMove(src, p.path, "rename");
-          clipboard.path = null;
-          if (dest) {
-            pushUndo({ label: `移动 ${name}`, run: () => apiMove(dest, parentOf(src), "rename") });
-            flash(`已移动：${name}（Ctrl+Z 撤销）`);
-          }
-        }
+        await apiTransferMove(src, p.path);
+        clipboard.path = null;
+        pushUndo({
+          label: `移动 ${name}`,
+          run: () => apiMove(joinPath(p.path, name), parentOf(src), "rename"),
+        });
+        showTransfers();
+        flash(`已加入移动队列：${name}`);
       } else {
-        const dest = await apiCopy(src, p.path, "rename");
-        if (dest) {
-          pushUndo({ label: `复制 ${name}`, run: () => apiDelete(dest, false) });
-          flash(`已复制：${name}（Ctrl+Z 撤销）`);
-        }
+        await apiTransferStart(src, p.path);
+        pushUndo({
+          label: `复制 ${name}`,
+          run: () => apiDelete(joinPath(p.path, name), false),
+        });
+        showTransfers();
+        flash(`已加入复制队列：${name}`);
       }
       reloadPane(p);
     } catch (err) {
