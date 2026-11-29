@@ -36,3 +36,6 @@ apps/desktop/src-tauri/gen/
 
 # 参考项目源码（只读，不入库）
 /ref/
+
+# 打包产物
+/dist/

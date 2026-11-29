@@ -92,6 +92,28 @@ pub mod drag {
 /// 系统右键菜单 / 属性对话框（移植自 Keel，见 ctxmenu.rs 文件头）。
 #[cfg(windows)]
 pub mod ctxmenu;
+/// 开机启动（HKCU Run）与单实例。
+#[cfg(windows)]
+pub mod autostart;
+#[cfg(not(windows))]
+pub mod autostart {
+    use crate::ShellError;
+    use std::path::Path;
+    pub const BACKGROUND_FLAG: &str = "--background";
+    pub fn registered() -> Option<String> {
+        None
+    }
+    pub fn is_enabled_for(_exe: &Path) -> bool {
+        false
+    }
+    pub fn set(_enabled: bool, _exe: &Path) -> Result<(), ShellError> {
+        Err(ShellError::Unsupported)
+    }
+    pub fn claim_single_instance(_title: &str) -> bool {
+        true
+    }
+}
+
 /// 全局热键（RegisterHotKey，无钩子）。
 #[cfg(windows)]
 pub mod hotkey;

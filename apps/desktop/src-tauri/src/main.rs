@@ -1487,6 +1487,9 @@ struct SettingsDto {
     cache_dir: String,
     elevated: bool,
     exe: String,
+    autostart: bool,
+    /// 启动项存在但指向别处（程序被移动过）。
+    autostart_stale: bool,
 }
 
 fn settings_of(state: &AppState) -> Result<SettingsDto, String> {
@@ -1510,6 +1513,13 @@ fn settings_of(state: &AppState) -> Result<SettingsDto, String> {
         cache_dir: app_local_dir().display().to_string(),
         elevated: mft::is_elevated(),
         exe: std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
+        autostart: std::env::current_exe()
+            .map(|e| shell::autostart::is_enabled_for(&e))
+            .unwrap_or(false),
+        autostart_stale: shell::autostart::registered().is_some()
+            && !std::env::current_exe()
+                .map(|e| shell::autostart::is_enabled_for(&e))
+                .unwrap_or(false),
     })
 }
 
@@ -1554,6 +1564,14 @@ fn settings_set_mft_live(state: State<'_, AppState>, on: bool) -> Result<Setting
     if on {
         mft_start_live(&state.mft);
     }
+    settings_of(&state)
+}
+
+/// 开机启动开关（当前用户启动项，带 --background 后台待命）。只由用户在设置页操作。
+#[tauri::command(async)]
+fn settings_set_autostart(state: State<'_, AppState>, on: bool) -> Result<SettingsDto, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    shell::autostart::set(on, &exe).map_err(|e| e.to_string())?;
     settings_of(&state)
 }
 
@@ -2589,8 +2607,21 @@ fn main() {
     if let Some(code) = mft_dump_main() {
         std::process::exit(code);
     }
-    let host = PluginHost::discover(plugin_root(), plugin_scope())
-        .expect("初始化插件宿主失败（检查 %APPDATA%\\AIExplorer\\plugins）");
+    // 单实例：已在运行就唤出已有窗口并退出（开机自启 + 手动打开不会出现两个）。
+    if !shell::autostart::claim_single_instance("AI Explorer") {
+        return;
+    }
+    // 开机自启以 --background 启动：只在后台待命（热键唤出），不弹窗口。
+    let start_hidden = std::env::args().any(|a| a == shell::autostart::BACKGROUND_FLAG);
+
+    // 插件目录不可用（权限被拒、杀软拦截、只读介质）时降级为“无插件”，不能让整个程序起不来。
+    let host = PluginHost::discover(plugin_root(), plugin_scope()).unwrap_or_else(|e| {
+        eprintln!("插件宿主不可用，已禁用插件：{e}");
+        let fallback =
+            std::env::temp_dir().join(format!("AIExplorer-noplugins-{}", std::process::id()));
+        PluginHost::discover(fallback, plugin_scope())
+            .unwrap_or_else(|_| PluginHost::discover(std::env::temp_dir(), plugin_scope()).expect("临时目录不可用"))
+    });
 
     let scheduler = std::sync::Arc::new(Scheduler::new(task::Config::default()));
     let engine = std::sync::Arc::new(Engine::new(scheduler.clone()));
@@ -2634,6 +2665,32 @@ fn main() {
             watched_dirs: std::sync::Arc::new(Mutex::new(Vec::new())),
         })
         .setup(move |app| {
+            // 主窗口由代码创建（tauri.conf 里 create=false）：便携模式下 WebView2 数据目录
+            // 必须显式指定，否则 Tauri 会写到 %LOCALAPPDATA%\<identifier>。
+            {
+                let cfg = app
+                    .config()
+                    .app
+                    .windows
+                    .iter()
+                    .find(|w| w.label == "main")
+                    .cloned()
+                    .ok_or_else(|| "缺少主窗口配置".to_string())?;
+                let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &cfg)?;
+                if let Some(root) = portable_root() {
+                    builder = builder.data_directory(root.join("webview"));
+                }
+                if start_hidden {
+                    builder = builder.visible(false);
+                }
+                // 窗口层的拖放也要关掉：tao 默认对顶层窗口 RegisterDragDrop，会让我们自己的
+                // IDropTarget（资源管理器拖入、按行投放）注册失败（DRAGDROP_E_ALREADYREGISTERED）。
+                #[cfg(windows)]
+                {
+                    builder = builder.drag_and_drop(false);
+                }
+                builder.build()?;
+            }
             #[cfg(windows)]
             {
                 use tauri::Manager;
@@ -2721,6 +2778,7 @@ fn main() {
             settings_get,
             settings_set_hotkey,
             settings_set_mft_live,
+            settings_set_autostart,
             open_data_dir,
             mft_status,
             mft_build,

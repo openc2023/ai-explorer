@@ -1934,7 +1934,7 @@
   async function apiSettings() {
     if (!isDesktop)
       return {
-        version: "0.1.0", hotkey: "Ctrl+Alt+E", hotkeyActive: false, hotkeyError: "浏览器预览模式没有全局热键",
+        version: "0.1.0", autostart: false, autostartStale: false, hotkey: "Ctrl+Alt+E", hotkeyActive: false, hotkeyError: "浏览器预览模式没有全局热键",
         mftLive: true, portable: false, configDir: "%APPDATA%\\AIExplorer", cacheDir: "%LOCALAPPDATA%\\AIExplorer",
         elevated: false, exe: "ai-explorer-desktop.exe",
       };
@@ -2304,6 +2304,29 @@
       );
       sec.appendChild(settingsLine("", hkState));
       showHk(info);
+      const autoNote = settingsNote(
+        info && info.autostartStale
+          ? "启动项指向旧位置（程序被移动过），重新打开开关即可修正"
+          : "登录 Windows 后在后台待命，不弹窗口；用全局热键唤出"
+      );
+      sec.appendChild(
+        settingsLine(
+          "开机启动",
+          settingsToggle(info ? info.autostart : false, async (on) => {
+            if (!isDesktop) {
+              flash("浏览器预览模式不能设置开机启动");
+              return;
+            }
+            try {
+              await invoke("settings_set_autostart", { on });
+              flash(on ? "已开启开机启动（后台待命）" : "已关闭开机启动");
+            } catch (err) {
+              flash(`开机启动：${err && err.message ? err.message : err}`);
+            }
+          }),
+          autoNote
+        )
+      );
       sec.appendChild(
         settingsLine(
           "右键菜单",
