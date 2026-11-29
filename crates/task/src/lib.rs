@@ -58,12 +58,15 @@ pub enum Priority {
 pub struct Config {
     /// 每个资源类允许的遗弃线程上限（默认 8）。
     pub max_abandoned_per_class: usize,
+    /// 每个资源类允许排队的任务上限（默认 4096）。
+    pub max_queue: usize,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             max_abandoned_per_class: 8,
+            max_queue: 4096,
         }
     }
 }
@@ -125,6 +128,7 @@ struct Queues {
 use std::collections::VecDeque;
 
 struct Pool {
+    queued: AtomicUsize,
     queues: Mutex<Queues>,
     cvar: Condvar,
     running: AtomicUsize,
@@ -143,6 +147,7 @@ pub enum WaitOutcome {
 #[derive(Debug)]
 pub enum SubmitError {
     Busy { abandoned: usize },
+    QueueFull { max: usize },
     Closed,
 }
 
@@ -150,6 +155,7 @@ impl std::fmt::Display for SubmitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Busy { abandoned } => write!(f, "资源池饱和（卡死线程 {abandoned} 个）"),
+            Self::QueueFull { max } => write!(f, "队列已满（上限 {max}）"),
             Self::Closed => write!(f, "调度器已关闭"),
         }
     }
@@ -223,6 +229,7 @@ impl TaskHandle {
 pub struct Scheduler {
     pools: Mutex<HashMap<ResourceClass, Arc<Pool>>>,
     max_abandoned: usize,
+    max_queue: usize,
     next_id: AtomicU64,
 }
 
@@ -231,6 +238,7 @@ impl Scheduler {
         Self {
             pools: Mutex::new(HashMap::new()),
             max_abandoned: config.max_abandoned_per_class.max(1),
+            max_queue: config.max_queue.max(1),
             next_id: AtomicU64::new(1),
         }
     }
@@ -243,6 +251,7 @@ impl Scheduler {
         }
 
         let pool = Arc::new(Pool {
+            queued: AtomicUsize::new(0),
             queues: Mutex::new(Queues::default()),
             cvar: Condvar::new(),
             running: AtomicUsize::new(0),
@@ -282,6 +291,11 @@ impl Scheduler {
             return Err(SubmitError::Busy { abandoned });
         }
 
+        if pool.queued.load(Ordering::Relaxed) >= self.max_queue {
+            let max = self.max_queue;
+            return Err(SubmitError::QueueFull { max });
+        }
+
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
         let (ptx, prx) = mpsc::channel();
@@ -302,6 +316,7 @@ impl Scheduler {
                 Priority::Interactive => queues.interactive.push_back(task),
                 Priority::Background => queues.background.push_back(task),
             }
+            pool.queued.fetch_add(1, Ordering::Relaxed);
         }
         pool.cvar.notify_one();
 
@@ -320,6 +335,14 @@ impl Scheduler {
             .lock()
             .ok()
             .and_then(|p| p.get(&class).map(|pool| pool.abandoned.load(Ordering::Relaxed)))
+            .unwrap_or(0)
+    }
+
+    pub fn queued(&self, class: ResourceClass) -> usize {
+        self.pools
+            .lock()
+            .ok()
+            .and_then(|p| p.get(&class).map(|pool| pool.queued.load(Ordering::Relaxed)))
             .unwrap_or(0)
     }
 
@@ -381,7 +404,10 @@ fn spawn_worker(class: ResourceClass, pool: Arc<Pool>, interactive_only: bool) {
                     };
 
                     match candidate {
-                        Some(t) => break t,
+                        Some(t) => {
+                            pool.queued.fetch_sub(1, Ordering::Relaxed);
+                            break t;
+                        }
                         None => {
                             let (guard, _) = pool
                                 .cvar

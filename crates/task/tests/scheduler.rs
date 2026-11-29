@@ -244,3 +244,58 @@ fn shutdown_rejects_new_tasks() {
         .unwrap_err();
     assert!(matches!(err, SubmitError::Closed));
 }
+
+
+#[test]
+fn queue_cap_rejects_overflow() {
+    let mut config = Config::default();
+    config.max_queue = 4;
+    let s = Scheduler::new(config);
+
+    // 占满 LocalIo 的 4 个交互线程。
+    let mut releases = Vec::new();
+    let mut blockers = Vec::new();
+    for _ in 0..4 {
+        let (tx, rx) = mpsc::channel::<()>();
+        releases.push(tx);
+        blockers.push(
+            s.submit(
+                ResourceClass::LocalIo,
+                Priority::Interactive,
+                move |_c: &Cancel, _p: &ProgressSink| {
+                    let _ = rx.recv_timeout(Duration::from_secs(5));
+                    Ok(())
+                },
+            )
+            .expect("blocker"),
+        );
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while s.queued(ResourceClass::LocalIo) > 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(s.queued(ResourceClass::LocalIo), 0, "blockers 应已全部开始执行");
+
+    let mut queued = Vec::new();
+    for _ in 0..4 {
+        queued.push(
+            s.submit(ResourceClass::LocalIo, Priority::Interactive, |_c: &Cancel, _p: &ProgressSink| Ok(()))
+                .expect("应能排满队列"),
+        );
+    }
+
+    let err = s
+        .submit(ResourceClass::LocalIo, Priority::Interactive, |_c: &Cancel, _p: &ProgressSink| Ok(()))
+        .unwrap_err();
+    assert!(matches!(err, SubmitError::QueueFull { .. }), "实际 {err:?}");
+
+    for tx in releases {
+        let _ = tx.send(());
+    }
+    for h in queued {
+        let _ = h.wait(Duration::from_secs(2));
+    }
+    for b in blockers {
+        let _ = b.wait(Duration::from_secs(2));
+    }
+}
