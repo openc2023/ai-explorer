@@ -121,3 +121,23 @@ ai-explorer/
 - 不并发多个 CDP 实例，用完就杀；
 - 验证顺序：`node --check` → `cargo test` → 单次 CDP `Runtime.evaluate` → **最后**才截图；
 - 需要 DOM 断言时：`node tools/serve-web.js` 起预览，另起**一个**带调试端口的 Chrome，用 `node tools/cdp-eval.js <port> "<expr>"` 只发一次请求。
+
+## 11. 关于 Low IL / 沙箱的复核（2026-11-29）
+
+在 DeskScope 项目确认过 Low Integrity 问题后，重新核对本项目的表现：
+
+| 写入目标 | pwsh（签名） | node（签名） | 本项目未签名 exe |
+|---|---|---|---|
+| `C:\Users\USER\Desktop` | OK | OK | ACCESS_DENIED |
+| `C:\Windows\Temp` | OK | OK | ACCESS_DENIED |
+| `C:\$Recycle.Bin\<SID>` | OK | 未测 | ACCESS_DENIED |
+| 工作区 `ai-explorer\tmp` | OK | OK | OK |
+
+结论：**不是所有子进程都被限制，而是未签名的自有二进制被应用控制/沙箱策略限制**（同类问题在 DeskScope 表现为 Low IL）。
+
+由此确定两条硬规则：
+
+1. **GUI、系统回收站、系统集成只能在正常用户会话里验证正式构建产物**（`run-app.bat` / `run.ps1` 由用户双击启动），不能用本会话启动的进程代替；
+2. **不得为了"能测"而绕过或关闭沙箱**。测试环境限制属于已知条件，写进验收清单，而不是绕过它。
+
+自动化测试（cargo test / node 测试）不受此限制，仍应尽可能覆盖底层逻辑。
