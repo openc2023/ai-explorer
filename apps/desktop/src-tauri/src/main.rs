@@ -7,6 +7,7 @@
 
 use std::path::PathBuf;
 
+use ops::{Conflict, CopyOptions};
 use serde::Serialize;
 use vfs::{Cancel, Kind, ListReq, LocalFs, Sort, SortKey, Vfs};
 
@@ -148,9 +149,100 @@ fn new_folder(dir: String) -> Result<String, String> {
     Err("同名文件夹过多".to_string())
 }
 
+fn conflict_of(kind: Option<&str>) -> Conflict {
+    match kind {
+        Some("skip") => Conflict::Skip,
+        Some("overwrite") => Conflict::Overwrite,
+        _ => Conflict::Rename,
+    }
+}
+
+/// 复制到 `dst_dir` 下。返回最终路径；冲突策略为 skip 且目标已存在时返回 null。
+#[tauri::command]
+async fn copy_path(
+    src: String,
+    dst_dir: String,
+    conflict: Option<String>,
+) -> Result<Option<String>, String> {
+    let opts = CopyOptions { conflict: conflict_of(conflict.as_deref()) };
+    tauri::async_runtime::spawn_blocking(move || {
+        let cancel = Cancel::new();
+        let mut progress = |_done: u64, _total: Option<u64>| {};
+        ops::copy_entry(
+            std::path::Path::new(&src),
+            std::path::Path::new(&dst_dir),
+            opts,
+            &cancel,
+            &mut progress,
+        )
+        .map(|p| p.map(|p| p.to_string_lossy().into_owned()))
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 移动到 `dst_dir` 下（同卷 rename，跨卷复制 + 删除）。
+#[tauri::command]
+async fn move_path(
+    src: String,
+    dst_dir: String,
+    conflict: Option<String>,
+) -> Result<Option<String>, String> {
+    let opts = CopyOptions { conflict: conflict_of(conflict.as_deref()) };
+    tauri::async_runtime::spawn_blocking(move || {
+        let cancel = Cancel::new();
+        let mut progress = |_done: u64, _total: Option<u64>| {};
+        ops::move_entry(
+            std::path::Path::new(&src),
+            std::path::Path::new(&dst_dir),
+            opts,
+            &cancel,
+            &mut progress,
+        )
+        .map(|p| p.map(|p| p.to_string_lossy().into_owned()))
+        .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 永久删除（不进回收站；回收站集成属于平台层，后续补）。
+#[tauri::command]
+async fn delete_path(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cancel = Cancel::new();
+        ops::remove_entry(std::path::Path::new(&path), &cancel).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 就地重命名。
+#[tauri::command]
+async fn rename_path(path: String, new_name: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let src = std::path::Path::new(&path);
+        let parent = src.parent().ok_or_else(|| "无法重命名根目录".to_string())?;
+        if new_name.trim().is_empty() || new_name.contains(['\\', '/']) {
+            return Err("名称不能为空，也不能包含路径分隔符".to_string());
+        }
+        let target = parent.join(&new_name);
+        if target.exists() {
+            return Err(format!("目标已存在：{}", target.display()));
+        }
+        std::fs::rename(src, &target).map_err(|e| e.to_string())?;
+        Ok(target.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![list_dir, places, new_folder])
+        .invoke_handler(tauri::generate_handler![
+            list_dir, places, new_folder, copy_path, move_path, delete_path, rename_path
+        ])
         .run(tauri::generate_context!())
         .expect("failed to run AI Explorer");
 }

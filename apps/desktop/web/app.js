@@ -151,6 +151,38 @@
     return invoke("new_folder", { dir });
   }
 
+  async function apiCopy(src, dstDir, conflict = "rename") {
+    if (!isDesktop) {
+      await new Promise((r) => setTimeout(r, 60));
+      return `${src} (copy)`;
+    }
+    return invoke("copy_path", { src, dstDir, conflict });
+  }
+
+  async function apiMove(src, dstDir, conflict = "rename") {
+    if (!isDesktop) {
+      await new Promise((r) => setTimeout(r, 40));
+      return `${dstDir}\\${src.split(/[\\/]/).pop()}`;
+    }
+    return invoke("move_path", { src, dstDir, conflict });
+  }
+
+  async function apiDelete(path) {
+    if (!isDesktop) {
+      await new Promise((r) => setTimeout(r, 40));
+      return null;
+    }
+    return invoke("delete_path", { path });
+  }
+
+  async function apiRename(path, newName) {
+    if (!isDesktop) {
+      await new Promise((r) => setTimeout(r, 40));
+      return path.replace(/[^\\/]+$/, newName);
+    }
+    return invoke("rename_path", { path, newName });
+  }
+
   // ---------------- 工具 ----------------
 
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -820,10 +852,14 @@
     const bar = $("#statusbar");
     const p = getPane(activePath());
     const sel = p.selected >= 0 ? p.entries[p.selected] : null;
+    const clip = clipboard.path
+      ? `<span>剪贴板：${escapeHtml(clipboard.path.split(/[\\/]/).pop() || "")}</span>`
+      : "";
     bar.innerHTML = `
       <span>${p.total == null ? "—" : p.total} 项</span>
       <span>${sel ? escapeHtml(sel.name) : "未选择"}</span>
       <span class="spacer"></span>
+      ${clip}
       <span>${isDesktop ? "本地磁盘" : "预览模式"}</span>
     `;
   }
@@ -964,6 +1000,77 @@
     }
   }
 
+  // ---------------- 文件操作（复制 / 剪切 / 删除 / 重命名） ----------------
+
+  const clipboard = { path: null, mode: "copy" };
+
+  function selectedEntry(p) {
+    return p.selected >= 0 ? p.entries[p.selected] : null;
+  }
+
+  function fail(p, err) {
+    p.error = String(err && err.message ? err.message : err);
+    notify(p);
+  }
+
+  function copySelected(p) {
+    const e = selectedEntry(p);
+    if (!e) return;
+    clipboard.path = joinPath(p.path, e.name);
+    clipboard.mode = "copy";
+    renderStatus();
+  }
+
+  async function pasteInto(p) {
+    if (!clipboard.path) return;
+    try {
+      if (clipboard.mode === "move") {
+        await apiMove(clipboard.path, p.path, "rename");
+        clipboard.path = null;
+      } else {
+        await apiCopy(clipboard.path, p.path, "rename");
+      }
+      reloadPane(p);
+    } catch (err) {
+      fail(p, err);
+    }
+  }
+
+  async function deleteSelected(p) {
+    const e = selectedEntry(p);
+    if (!e) return;
+    if (!window.confirm(`永久删除「${e.name}」？此操作不可撤销。`)) return;
+    try {
+      await apiDelete(joinPath(p.path, e.name));
+      reloadPane(p);
+    } catch (err) {
+      fail(p, err);
+    }
+  }
+
+  async function renameSelected(p) {
+    const e = selectedEntry(p);
+    if (!e) return;
+    const name = window.prompt("重命名为", e.name);
+    if (!name || name === e.name) return;
+    try {
+      await apiRename(joinPath(p.path, e.name), name);
+      reloadPane(p);
+      const started = Date.now();
+      const timer = setInterval(() => {
+        const idx = p.entries.findIndex((x) => x.name === name);
+        if (idx >= 0) {
+          clearInterval(timer);
+          selectIndex(p, idx);
+        } else if (Date.now() - started > 3000) {
+          clearInterval(timer);
+        }
+      }, 80);
+    } catch (err) {
+      fail(p, err);
+    }
+  }
+
   // ---------------- 键盘 ----------------
 
   function moveSelection(delta) {
@@ -1009,6 +1116,26 @@
     if (e.key === "ArrowDown") {
       e.preventDefault();
       moveSelection(1);
+      return;
+    }
+    if (e.key === "Delete") {
+      e.preventDefault();
+      deleteSelected(p);
+      return;
+    }
+    if (e.key === "F2") {
+      e.preventDefault();
+      renameSelected(p);
+      return;
+    }
+    if (e.ctrlKey && e.key.toLowerCase() === "c") {
+      e.preventDefault();
+      copySelected(p);
+      return;
+    }
+    if (e.ctrlKey && e.key.toLowerCase() === "v") {
+      e.preventDefault();
+      pasteInto(p);
       return;
     }
     if (e.key === "ArrowUp") {

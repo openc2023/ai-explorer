@@ -68,7 +68,8 @@ node tools/serve-web.js          # http://127.0.0.1:1420/
 ```powershell
 # 编译与测试
 $env:CARGO_HOME = "$PWD\.toolchain\cargo"; $env:PATH = "$env:CARGO_HOME\bin;$env:PATH"
-cargo test -p vfs
+$env:TEMP = "$PWD\tmp"; $env:TMP = $env:TEMP   # 否则 doctest 会因 %LOCALAPPDATA%\Temp 拒绝访问而失败
+cargo test
 cargo build -p ai-explorer-desktop
 
 # 跑应用（正常桌面会话里）
@@ -78,16 +79,30 @@ powershell -File scripts/run.ps1
 node tools/make-icon.js
 ```
 
-## 6. 目录
+当前测试规模：`vfs` 12 个（3 单元 + 9 集成），`ops` 11 个，共 23 个。
+
+## 7. 目录
 
 ```
 ai-explorer/
 ├── apps/desktop/
 │   ├── web/                前端（无构建）
-│   └── src-tauri/          Tauri 外壳 + list_dir / places / new_folder 三个命令
-├── crates/vfs/             统一文件系统抽象 + 本地 provider + 测试
+│   └── src-tauri/          Tauri 外壳 + 8 个命令（list/places/newfolder/copy/move/delete/rename）
+├── crates/vfs/             统一文件系统抽象 + 本地 provider + 12 个测试
+├── crates/ops/             复制 / 移动 / 删除 / 重命名 + 11 个测试
 ├── docs/                   需求、架构、插件、验收、ADR、Yazi 评估
 ├── mockups/                界面截图
-├── scripts/                setup-toolchain / mirror / run
-└── tools/                  cargo-mirror / serve-web / make-icon
+├── scripts/                setup-toolchain / mirror / run / allow-defender
+└── tools/                  cargo-mirror / serve-web / make-icon / check-tokens / cdp-eval
 ```
+
+## 8. 无头渲染的坑（2026-11-29 记录，重要）
+
+本机 `chrome --headless=new --screenshot` **有概率不退出**，会把调用方一起挂住；连续启动、并保留 `--remote-debugging-port` 实例会进一步拖慢系统。曾因此让开发会话卡死一次。
+
+规矩：
+
+- 一次只起一个实例，`--user-data-dir` 放 `tmp/`，截完立即删除；
+- 不并发多个 CDP 实例，用完就杀；
+- 验证顺序：`node --check` → `cargo test` → 单次 CDP `Runtime.evaluate` → **最后**才截图；
+- 需要 DOM 断言时：`node tools/serve-web.js` 起预览，另起**一个**带调试端口的 Chrome，用 `node tools/cdp-eval.js <port> "<expr>"` 只发一次请求。

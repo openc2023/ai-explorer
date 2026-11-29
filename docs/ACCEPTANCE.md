@@ -151,3 +151,10 @@ TH1 已进可执行检查；TH3 目前只做了人工检查，未做量化对比
 | V1 多列视图：点击目录下钻、链长增长、自动选中首项 | ✅ 通过（DOM 探测） | CDP 点击 `studio` 后列数 3→4，`heads=[C:, Users, USER, studio]`，状态栏显示选中首项 `renders` |
 | V2 多列横向滚动（列超出宽度时滚到最右） | ⚠️ 未实测 | 需要 5 列以上且窗口较窄；无头 Chrome 不稳定，待桌面会话验证 |
 | V3 分栏 + 多列组合 | ⚠️ 未实测 | 同上 |
+| O1 复制文件/目录树（内容、嵌套、大小） | ✅ 通过 | `crates/ops/tests/basic.rs` |
+| O2 冲突策略 Skip / Overwrite / Rename | ✅ 通过 | 同上（三种策略各一例） |
+| O3 取消不留半成品（8MB 文件，首个块后取消） | ✅ 通过 | 同上：目标文件不存在 |
+| O4 移动（同卷 rename） | ✅ 通过 | 同上：源消失、目标有内容 |
+| O5 拒绝删除根目录 | ✅ 通过 | 同上：返回 `Refused` |
+| O6 Tauri 命令编译（copy/move/delete/rename） | ✅ 通过 | `cargo build -p ai-explorer-desktop` |
+| O7 界面快捷键（Delete/F2/Ctrl+C/V） | ⚠️ 未实测 | 需 GUI 会话；目前只做了语法检查与编译 |

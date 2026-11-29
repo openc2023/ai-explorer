@@ -36,13 +36,16 @@
 |---|---|
 | `crates/vfs`：Entry/Caps/ListReq/ListPage、BoxFuture trait、Cancel | ✅ |
 | 本地 provider：分页、自然排序、目录优先、隐藏/只读、错误映射 | ✅（12 个测试通过） |
-| Tauri 外壳：`list_dir` / `places` / `new_folder` | ✅ 可编译 |
+| Tauri 外壳：`list_dir` / `places` / `new_folder` / `copy_path` / `move_path` / `delete_path` / `rename_path` | ✅ 可编译 |
+| 文件操作核心（`crates/ops`）：流式复制、同卷 rename/跨卷退化、Skip/Overwrite/Rename 冲突策略、取消清理半成品、拒绝删除根目录 | ✅（11 个测试通过） |
 | 界面：侧栏、标签页、双栏、面包屑、列头排序、虚拟列表、状态栏 | ✅（浏览器渲染验证） |
 | 主题令牌化 + 4 套主题 + 13 类文件类型徽标 | ✅（`check-tokens` 通过） |
 | 真实目录联调（Tauri 窗口） | ⚠️ 本会话环境无法启动 GUI，需在桌面会话验证 |
 | Miller Columns（多列、点击下钻、自动选中、每列独立虚拟滚动） | ✅（DOM 探测：4 列链、下钻后自动选中首项） |
 | 视图切换（Ctrl+M）+ 持久化 | ✅ |
-| 空格快速预览、剪贴板/拖拽互通、回收站、撤销历史 | ⬜ |
+| 界面快捷键：Delete 删除（需确认）、F2 重命名、Ctrl+C/Ctrl+V 内部剪贴板 | ✅ 代码完成，GUI 未实机验证 |
+| 系统剪贴板互通、拖拽、回收站、撤销历史 | ⬜ |
+| 空格快速预览 | ⬜ |
 | 崩溃恢复（journal） | ⬜ |
 
 ## M2 · 远程统一管理
