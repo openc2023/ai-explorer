@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AI Explorer</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <aside class="sidebar">
+        <div class="brand">
+          <span class="brand-mark"></span>
+          <span>AI Explorer</span>
+          <span class="brand-tag">0.1</span>
+        </div>
+        <div class="places" id="places"></div>
+        <div class="sidebar-foot" id="env"></div>
+      </aside>
+
+      <main class="workspace">
+        <div class="tabbar" id="tabbar"></div>
+        <div class="panes" id="panes"></div>
+        <div class="statusbar" id="statusbar"></div>
+      </main>
+    </div>
+
+    <template id="pane-tpl">
+      <section class="pane">
+        <div class="pane-head">
+          <div class="crumbs"></div>
+          <div class="pane-actions">
+            <button class="btn" data-act="up" title="上一级 (Backspace)">↑</button>
+            <button class="btn" data-act="reload" title="刷新 (F5)">⟳</button>
+            <button class="btn" data-act="newfolder" title="新建文件夹 (F7)">＋</button>
+          </div>
+        </div>
+        <div class="colhead">
+          <span></span>
+          <button data-sort="name" data-label="名称">名称</button>
+          <button data-sort="mtime" data-label="修改时间">修改时间</button>
+          <button data-sort="size" data-label="大小">大小</button>
+        </div>
+        <div class="list" tabindex="0">
+          <div class="spacer"><div class="rows"></div></div>
+        </div>
+        <div class="pane-foot"></div>
+      </section>
+    </template>
+
+    <script src="app.js"></script>
+  </body>
+</html>

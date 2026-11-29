@@ -5,7 +5,7 @@
 ## M0 · 立项与规格（当前）
 
 - [x] 项目文件夹、需求、架构、验收、路线图
-- [ ] 环境准入：Rust 工具链（MSVC target）、pnpm、WebView2 运行时核对
+- [x] 环境准入：Rust 1.100.1（项目内 `.toolchain`）、MSVC 14.44 + Windows SDK、crates.io 本地镜像
 - [ ] 技术验证尖刺（spike），先做四个小实验再定架构细节：
   - [ ] WebView2 + 虚拟列表 10 万项：内存、滚动帧率
   - [ ] Tauri 主进程被 kill -9 后 Explorer 无感（确认论证，非代码量）
@@ -29,6 +29,19 @@
 - 首个自证：让一个内置 provider 与一个最小外部插件共用同一套契约（验证形状，不追功能）
 
 **出口**：能替换掉日常 Explorer 使用一周而不想切回去；P2/P3 达标；PL1/PL2/PL5/PL6/PL7 过。
+
+### M1 实际进度
+
+| 项 | 状态 |
+|---|---|
+| `crates/vfs`：Entry/Caps/ListReq/ListPage、BoxFuture trait、Cancel | ✅ |
+| 本地 provider：分页、自然排序、目录优先、隐藏/只读、错误映射 | ✅（12 个测试通过） |
+| Tauri 外壳：`list_dir` / `places` / `new_folder` | ✅ 可编译 |
+| 界面：侧栏、标签页、双栏、面包屑、列头排序、虚拟列表、状态栏 | ✅（浏览器渲染验证） |
+| 真实目录联调（Tauri 窗口） | ⚠️ 本会话环境无法启动 GUI，需在桌面会话验证 |
+| Miller Columns | ⬜ |
+| 空格快速预览、剪贴板/拖拽互通、回收站、撤销历史 | ⬜ |
+| 崩溃恢复（journal） | ⬜ |
 
 ## M2 · 远程统一管理
 

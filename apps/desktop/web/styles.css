@@ -1,0 +1,497 @@
+:root {
+  --bg: #0b0d10;
+  --panel: #11151a;
+  --panel-2: #141a21;
+  --line: #1e242c;
+  --line-soft: #171d24;
+  --fg: #d7dee8;
+  --fg-dim: #8b97a6;
+  --fg-faint: #5c6673;
+  --accent: #4c8dff;
+  --accent-soft: rgba(76, 141, 255, 0.14);
+  --danger: #ff6b6b;
+  --row-h: 26px;
+  --mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font: 13px/1.45 "Segoe UI Variable Text", "Microsoft YaHei UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+.app {
+  display: grid;
+  grid-template-columns: 220px 1fr;
+  height: 100%;
+}
+
+/* ---------- 侧栏 ---------- */
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+  min-width: 0;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 14px 10px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+}
+
+.brand-mark {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  background: linear-gradient(135deg, #4c8dff, #8b5cf6);
+  box-shadow: 0 0 12px rgba(76, 141, 255, 0.45);
+}
+
+.brand-tag {
+  margin-left: auto;
+  font: 11px var(--mono);
+  color: var(--fg-faint);
+}
+
+.places {
+  flex: 1;
+  overflow: auto;
+  padding: 4px 8px 12px;
+}
+
+.place {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  color: var(--fg-dim);
+  cursor: default;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.place:hover {
+  background: var(--panel-2);
+  color: var(--fg);
+}
+
+.place.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.place-glyph {
+  width: 14px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--fg-faint);
+}
+
+.sidebar-foot {
+  padding: 8px 14px 12px;
+  border-top: 1px solid var(--line-soft);
+  font: 11px var(--mono);
+  color: var(--fg-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------- 工作区 ---------- */
+
+.workspace {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.tabbar {
+  display: flex;
+  align-items: stretch;
+  gap: 1px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  height: 36px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  min-width: 120px;
+  max-width: 240px;
+  color: var(--fg-dim);
+  border-top: 2px solid transparent;
+  background: transparent;
+  white-space: nowrap;
+}
+
+.tab:hover {
+  background: var(--panel-2);
+}
+
+.tab.active {
+  color: var(--fg);
+  background: var(--bg);
+  border-top-color: var(--accent);
+}
+
+.tab-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tab-close {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: var(--fg-faint);
+  cursor: default;
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.tab-close:hover {
+  background: #2a323c;
+  color: var(--fg);
+}
+
+.tab-add {
+  border: 0;
+  background: transparent;
+  color: var(--fg-faint);
+  padding: 0 12px;
+  font-size: 16px;
+  cursor: default;
+}
+
+.tab-add:hover {
+  color: var(--fg);
+}
+
+/* ---------- 面板 ---------- */
+
+.panes {
+  display: grid;
+  grid-template-columns: 1fr;
+  min-height: 0;
+  min-width: 0;
+}
+
+.panes.split {
+  grid-template-columns: 1fr 1fr;
+}
+
+.pane {
+  display: grid;
+  grid-template-rows: auto auto 1fr auto;
+  min-height: 0;
+  min-width: 0;
+  border-right: 1px solid var(--line);
+}
+
+.colhead {
+  display: grid;
+  grid-template-columns: 20px 1fr 148px 92px;
+  gap: 8px;
+  align-items: center;
+  padding: 0 10px;
+  height: 24px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line-soft);
+  font: 11px var(--mono);
+  color: var(--fg-faint);
+}
+
+.colhead button {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: default;
+}
+
+.colhead button[data-sort="mtime"],
+.colhead button[data-sort="size"] {
+  text-align: right;
+}
+
+.colhead button:hover {
+  color: var(--fg);
+}
+
+.colhead button.active {
+  color: var(--accent);
+}
+
+.empty {
+  padding: 28px 12px;
+  color: var(--fg-faint);
+  font-size: 12.5px;
+}
+
+.pane:last-child {
+  border-right: 0;
+}
+
+.pane.focused .pane-head {
+  background: #12171d;
+}
+
+.pane-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--panel);
+  min-width: 0;
+}
+
+.crumbs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  overflow: hidden;
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+.crumb {
+  border: 0;
+  background: transparent;
+  color: var(--fg-dim);
+  padding: 3px 6px;
+  border-radius: 5px;
+  cursor: default;
+  white-space: nowrap;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.crumb:hover {
+  background: var(--panel-2);
+  color: var(--fg);
+}
+
+.crumb:last-child {
+  color: var(--fg);
+}
+
+.sep {
+  color: var(--fg-faint);
+  font-size: 10px;
+}
+
+.pane-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.btn {
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--fg-dim);
+  min-width: 26px;
+  height: 24px;
+  border-radius: 6px;
+  cursor: default;
+  font-size: 12px;
+}
+
+.btn:hover {
+  color: var(--fg);
+  border-color: #2b3440;
+}
+
+/* ---------- 列表 ---------- */
+
+.list {
+  position: relative;
+  overflow: auto;
+  outline: none;
+  min-height: 0;
+  background: var(--bg);
+}
+
+.spacer {
+  position: relative;
+  width: 100%;
+}
+
+.rows {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 20px 1fr 148px 92px;
+  align-items: center;
+  gap: 8px;
+  height: var(--row-h);
+  padding: 0 10px;
+  color: var(--fg);
+  white-space: nowrap;
+  cursor: default;
+}
+
+.row:hover {
+  background: #12171d;
+}
+
+.row.selected {
+  background: var(--accent-soft);
+  color: #eaf1ff;
+}
+
+.row.hidden-entry {
+  color: var(--fg-faint);
+  font-style: italic;
+}
+
+.row .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.row .mtime,
+.row .size {
+  font: 11.5px var(--mono);
+  color: var(--fg-faint);
+  text-align: right;
+}
+
+.row.selected .mtime,
+.row.selected .size {
+  color: #9fb6d8;
+}
+
+.ico {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  opacity: 0.9;
+}
+
+.ico.dir {
+  background: linear-gradient(180deg, #5b9bff, #3f6fd8);
+}
+
+.ico.file {
+  background: #39424e;
+  border: 1px solid #4a5563;
+}
+
+.ico.symlink {
+  background: #7c5cff;
+}
+
+.pane-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 10px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--panel);
+  font: 11.5px var(--mono);
+  color: var(--fg-faint);
+  min-height: 26px;
+}
+
+.pane-foot .err {
+  color: var(--danger);
+}
+
+.pane-foot .retry {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg-dim);
+  border-radius: 4px;
+  font: inherit;
+  padding: 1px 6px;
+  cursor: default;
+}
+
+/* ---------- 状态栏 ---------- */
+
+.statusbar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  height: 26px;
+  padding: 0 12px;
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+  font: 11.5px var(--mono);
+  color: var(--fg-faint);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.statusbar > span {
+  white-space: nowrap;
+}
+
+.statusbar > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.statusbar .spacer {
+  flex: 1;
+}
+
+.statusbar b {
+  color: var(--fg-dim);
+  font-weight: 500;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #232b35;
+  border-radius: 6px;
+  border: 2px solid var(--bg);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #2f3946;
+}

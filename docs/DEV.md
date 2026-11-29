@@ -1,0 +1,92 @@
+# 开发环境与本机特殊情况
+
+本文记录这台机器上的实际约束。换机器时先读这一页，能省半天排错。
+
+## 1. 工具链装在项目内
+
+```powershell
+pwsh -File scripts/setup-toolchain.ps1   # 下载 rustup-init → .toolchain/{cargo,rustup}
+pwsh -File scripts/run.ps1               # 设置环境变量并 cargo run
+```
+
+- Rust 1.100.1（stable，minimal profile，`x86_64-pc-windows-msvc`），装在 `.toolchain/`，**不写系统目录、不改 PATH、不需要管理员**。
+- MSVC 14.44 + Windows SDK（10.0.22621 / 10.0.26100）本机已有，链接正常。
+
+## 2. crates.io 走本地明文镜像
+
+本机 Schannel 无法取得凭据，`curl`、`Invoke-WebRequest`、cargo 的 libcurl 全部报：
+
+```
+schannel: AcquireCredentialsHandle failed: SEC_E_NO_CREDENTIALS
+```
+
+node 自带的 TLS 正常，所以：
+
+```powershell
+pwsh -File scripts/mirror.ps1     # node tools/cargo-mirror.js → 127.0.0.1:7788
+```
+
+`.cargo/config.toml` 把 `crates-io` 指向 `sparse+http://127.0.0.1:7788/index/`。镜像只转发、不改内容，校验和仍由 cargo 按索引里的 `cksum` 验证。该文件是机器相关的，已 gitignore。
+
+`rustup` 自己走 rustls，不受影响；`npm` 走 node TLS，也不受影响。
+
+## 3. 前端暂时没有打包步骤
+
+沙箱禁止子进程管道（`spawn EPERM`），esbuild 起不来，`vite build` / `vite dev` 均失败。因此第一版前端是**原生 ES + DOM**，直接放在 `apps/desktop/web/`，由 Tauri 在编译期嵌入：
+
+```
+apps/desktop/web/
+├── index.html
+├── app.js      # 状态、虚拟列表、标签、双栏、快捷键
+└── styles.css
+```
+
+取舍：没有 React/TS 的类型检查，但换来"一条命令就能跑"和零构建故障点。等环境允许（或换机器）再引入 Vite，IPC 契约不变。
+
+浏览器里单独看 UI（用假数据）：
+
+```powershell
+node tools/serve-web.js          # http://127.0.0.1:1420/
+# 加 #split 直接进双栏：http://127.0.0.1:1420/#split
+```
+
+## 4. 已知限制：本会话无法启动 GUI
+
+在这个运行环境里连 `notepad` 都拿不到窗口句柄（`MainWindowHandle` 为空），Tauri 在 `Builder::build` 创建 WebView2 时直接返回 `os error 5 (拒绝访问)`。**这是环境限制，不是应用缺陷**：编译、单元测试、前端渲染都正常。
+
+验证方式因此分两层：
+
+| 层 | 怎么验证 | 状态 |
+|---|---|---|
+| vfs 契约 | `cargo test -p vfs`（12 个用例） | ✅ 通过 |
+| 界面渲染 | 无头 Chrome 加载 `web/`，截图 `mockups/app-v1-split.png` | ✅ 通过 |
+| Tauri 窗口 + 真实目录 | 在正常交互式登录会话里 `scripts/run.ps1` | ⚠️ 本会话未验证 |
+
+## 5. 常用命令
+
+```powershell
+# 编译与测试
+$env:CARGO_HOME = "$PWD\.toolchain\cargo"; $env:PATH = "$env:CARGO_HOME\bin;$env:PATH"
+cargo test -p vfs
+cargo build -p ai-explorer-desktop
+
+# 跑应用（正常桌面会话里）
+pwsh -File scripts/run.ps1
+
+# 生成占位图标
+node tools/make-icon.js
+```
+
+## 6. 目录
+
+```
+ai-explorer/
+├── apps/desktop/
+│   ├── web/                前端（无构建）
+│   └── src-tauri/          Tauri 外壳 + list_dir / places / new_folder 三个命令
+├── crates/vfs/             统一文件系统抽象 + 本地 provider + 测试
+├── docs/                   需求、架构、插件、验收、ADR、Yazi 评估
+├── mockups/                界面截图
+├── scripts/                setup-toolchain / mirror / run
+└── tools/                  cargo-mirror / serve-web / make-icon
+```

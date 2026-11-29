@@ -6,13 +6,16 @@
 *.dll
 *.lib
 
-# Node / Tauri
+# 本机工具链与镜像（不入库）
+.toolchain/
+.cargo/config.toml
+.npm-cache/
+tmp/
+
+# 前端（当前无打包步骤，保留规则给将来）
 node_modules/
 dist/
-dist-ssr/
 .vite/
-apps/desktop/src-tauri/target/
-*.local
 
 # 编辑器 / 系统
 .vscode/
@@ -21,10 +24,9 @@ apps/desktop/src-tauri/target/
 Thumbs.db
 desktop.ini
 
-# 本地数据（便携模式目录、缓存、日志、测试树）
+# 本地数据（便携模式目录、缓存、日志）
 .local/
 data/
 cache/
 logs/
 *.log
-/tmp/

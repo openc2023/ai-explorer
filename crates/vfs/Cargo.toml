@@ -1,0 +1,9 @@
+[package]
+name = "vfs"
+description = "统一文件系统抽象：本地与远程共用的分页契约"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
