@@ -81,16 +81,31 @@ node tools/make-icon.js
 
 当前测试规模：`vfs` 18 个 + `ops` 17 个（11 基础 + 6 回收区）+ 桌面壳 3 个，共 38 个。
 
-## 7. 目录
+## 9. 回收站验证（必须在你自己的终端里跑）
+
+本会话的限制：由会话启动的 **Rust 子进程被限制为只能写工作区**——`Desktop`、`C:\Windows\Temp`、`C:\$Recycle.Bin` 全部返回 `ACCESS_DENIED`，而同一次命令里的 PowerShell 本身却能写。所以"删除进回收站"在这里无法验证，只能单元测试 `$I` 格式。
+
+普通终端里：
+
+```powershell
+cd C:\Users\USER\Downloads\esp32\ai-explorer
+$env:CARGO_HOME = "$PWD\.toolchain\cargo"; $env:PATH = "$env:CARGO_HOME\bin;$env:PATH"
+cargo run -p winrecycle --bin recycle_probe
+```
+
+探针会：在 `%USERPROFILE%` 下建临时文件 → 删除到回收站 → 检查回收站里出现该原路径记录 → 还原 → 校验内容 → 打开资源管理器回收站供肉眼确认。
+
+## 10. 目录
 
 ```
 ai-explorer/
 ├── apps/desktop/
 │   ├── web/                前端（无构建）
-│   └── src-tauri/          Tauri 外壳 + 8 个命令（list/places/newfolder/copy/move/delete/rename）
-├── crates/vfs/             统一文件系统抽象 + 本地 provider + 12 个测试
-├── crates/ops/             复制 / 移动 / 删除 / 重命名 + 11 个测试
-├── docs/                   需求、架构、插件、验收、ADR、Yazi 评估
+│   └── src-tauri/          Tauri 外壳 + 命令（list/places/newfolder/copy/move/delete/restore/rename/preview/stamp）
+├── crates/vfs/             统一文件系统抽象 + 本地 provider + 18 个测试
+├── crates/ops/             复制 / 移动 / 删除 / 私有回收区 + 17 个测试
+├── crates/winrecycle/      Windows 系统回收站（$I/$R 写入、按原路径还原）+ 探针
+├── docs/                   需求、架构、插件、验收、ADR、Yazi 评估、基准
 ├── mockups/                界面截图
 ├── scripts/                setup-toolchain / mirror / run / allow-defender
 └── tools/                  cargo-mirror / serve-web / make-icon / check-tokens / cdp-eval

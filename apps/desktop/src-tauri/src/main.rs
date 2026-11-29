@@ -223,33 +223,101 @@ fn quarantine() -> Quarantine {
     Quarantine::new(base.join("AIExplorer").join("quarantine"))
 }
 
-/// 删除：默认进私有回收区（可撤销）；`permanent = true` 时永久删除。
-/// 返回回收区 id（永久删除时为 null）。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeleteOutcome {
+    /// recycle | quarantine | permanent
+    kind: String,
+    /// 私有回收区 id（kind = quarantine 时）
+    id: Option<String>,
+    /// 回收站不可用时附带的说明
+    note: Option<String>,
+}
+
+/// 删除：默认进**系统回收站**；写不进回收站（权限/策略/受限会话）时退回私有回收区，
+/// 绝不静默永久删除。`permanent = true` 才真正永久删除。
 #[tauri::command]
-async fn delete_path(path: String, permanent: Option<bool>) -> Result<Option<String>, String> {
+async fn delete_path(path: String, permanent: Option<bool>) -> Result<DeleteOutcome, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let p = std::path::Path::new(&path);
+        let p = std::path::PathBuf::from(&path);
+
         if permanent.unwrap_or(false) {
-            ops::remove_entry(p, &Cancel::new()).map(|()| None).map_err(|e| e.to_string())
-        } else {
-            quarantine()
-                .trash(p, &Cancel::new())
-                .map(|item| Some(item.id))
-                .map_err(|e| e.to_string())
+            ops::remove_entry(&p, &Cancel::new()).map_err(|e| e.to_string())?;
+            return Ok(DeleteOutcome {
+                kind: "permanent".to_string(),
+                id: None,
+                note: None,
+            });
+        }
+
+        #[cfg(windows)]
+        {
+            match winrecycle::recycle(std::slice::from_ref(&p)) {
+                Ok(()) => {
+                    return Ok(DeleteOutcome {
+                        kind: "recycle".to_string(),
+                        id: None,
+                        note: None,
+                    })
+                }
+                Err(e) => {
+                    let reason = e.to_string();
+                    let item = quarantine().trash(&p, &Cancel::new()).map_err(|qe| {
+                        format!("回收站失败：{reason}；私有回收区也失败：{qe}")
+                    })?;
+                    return Ok(DeleteOutcome {
+                        kind: "quarantine".to_string(),
+                        id: Some(item.id),
+                        note: Some(reason),
+                    });
+                }
+            }
+        }
+
+        #[cfg(not(windows))]
+        {
+            let item = quarantine().trash(&p, &Cancel::new()).map_err(|e| e.to_string())?;
+            Ok(DeleteOutcome {
+                kind: "quarantine".to_string(),
+                id: Some(item.id),
+                note: Some("非 Windows 平台".to_string()),
+            })
         }
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-/// 从私有回收区还原。
+/// 还原：`recycle` 走系统回收站，`quarantine` 走私有回收区。
 #[tauri::command]
-async fn restore_path(id: String) -> Result<String, String> {
+async fn restore_path(
+    kind: String,
+    id: Option<String>,
+    path: String,
+) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        quarantine()
-            .restore(&id)
-            .map(|p| p.to_string_lossy().into_owned())
-            .map_err(|e| e.to_string())
+        match kind.as_str() {
+            "recycle" => {
+                #[cfg(windows)]
+                {
+                    winrecycle::restore(std::path::Path::new(&path))
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .map_err(|e| e.to_string())
+                }
+                #[cfg(not(windows))]
+                {
+                    Err("非 Windows 平台不支持系统回收站".to_string())
+                }
+            }
+            "quarantine" => {
+                let id = id.ok_or_else(|| "缺少私有回收区 id".to_string())?;
+                quarantine()
+                    .restore(&id)
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .map_err(|e| e.to_string())
+            }
+            other => Err(format!("未知的删除类型：{other}")),
+        }
     })
     .await
     .map_err(|e| e.to_string())?

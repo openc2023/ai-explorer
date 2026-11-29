@@ -185,14 +185,14 @@
   async function apiDelete(path, permanent = false) {
     if (!isDesktop) {
       await new Promise((r) => setTimeout(r, 40));
-      return permanent ? null : `mock-${Date.now()}`;
+      return { kind: permanent ? "permanent" : "recycle", id: null, note: null };
     }
     return invoke("delete_path", { path, permanent });
   }
 
-  async function apiRestore(id) {
-    if (!isDesktop) return null;
-    return invoke("restore_path", { id });
+  async function apiRestore(kind, id, path) {
+    if (!isDesktop) return path;
+    return invoke("restore_path", { kind, id, path });
   }
 
   async function apiStamp(path) {
@@ -1304,14 +1304,23 @@
   async function deleteSelected(p, permanent = false) {
     const e = selectedEntry(p);
     if (!e) return;
-    if (permanent && !window.confirm(`永久删除「${e.name}」？无法从回收区恢复。`)) return;
+    if (permanent && !window.confirm(`永久删除「${e.name}」？无法从回收站恢复。`)) return;
+
+    const full = joinPath(p.path, e.name);
     try {
-      const id = await apiDelete(joinPath(p.path, e.name), permanent);
-      if (!permanent && id) {
-        pushUndo({ label: `删除 ${e.name}`, run: () => apiRestore(id) });
-        flash(`已移入回收区：${e.name}（Ctrl+Z 还原）`);
-      } else if (permanent) {
+      const out = await apiDelete(full, permanent);
+      if (permanent) {
         flash(`已永久删除：${e.name}`);
+      } else {
+        pushUndo({
+          label: `删除 ${e.name}`,
+          run: () => apiRestore(out.kind, out.id, full),
+        });
+        if (out.kind === "quarantine") {
+          flash(`回收站不可用（${out.note || "权限受限"}），已移入私有回收区：${e.name}`);
+        } else {
+          flash(`已移入回收站：${e.name}（Ctrl+Z 或资源管理器可还原）`);
+        }
       }
       reloadPane(p);
     } catch (err) {

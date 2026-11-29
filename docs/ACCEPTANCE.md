@@ -163,8 +163,10 @@ TH1 已进可执行检查；TH3 目前只做了人工检查，未做量化对比
 | PR2 UTF-8 边界截断（不产生替换符） | ✅ 通过 | 同上：上限 2 字节时只返回 `"a"` |
 | PR3 二进制识别（前 8KB 含 NUL）与截断标记 | ✅ 通过 | 同上 |
 | PR4 空格/Esc 预览交互 | ⚠️ 未实测 | 需 GUI 会话 |
-| O8 删除可还原（私有回收区） | ✅ 通过 | `crates/ops/tests/quarantine.rs` 6 例：移入/还原/清除/目标冲突拒绝/目录/拒绝删根 |
-| O8b 系统回收站（`trash` crate） | ❌ 已回退 | 本环境 `trash::os_limited::list()` 恒为 0，删除后在 Shell 回收站里查不到 → 实际是永久删除。已移除该依赖，默认走私有回收区 |
-| O9 永久删除路径（Shift+Delete 走 `remove_entry`） | ✅ 逻辑同 `removes_tree` 测试 | — |
+| O8 回收站记录格式（`$I` 构造 ↔ 解析往返） | ✅ 通过 | `winrecycle` 单元测试：UTF-16 中文路径、size/version 字段 |
+| O8b 系统回收站真实写入 + 还原 | ⚠️ 待验证 | 本会话禁止 Rust 子进程写 `$Recycle.Bin`（连 `Desktop`、`Windows\Temp` 都被拒）；请在普通终端运行 `cargo run -p winrecycle --bin recycle_probe` |
+| O8c Shell `IFileOperation` 方案 | ❌ 已弃用 | 实测返回成功但文件**永久消失**、回收站查不到；改为直接写 `$I`/`$R` |
+| O8d 回收站不可写时的兜底 | ✅ 代码路径 | 写入失败 → 私有回收区 + 提示，不静默永久删除 |
+| O9 永久删除（Shift+Delete 走 `remove_entry`） | ✅ 逻辑同 `removes_tree` 测试 | — |
 | PR5 图片 data URL：base64 编码与 mime 判定 | ✅ 通过 | `cargo test -p ai-explorer-desktop`：RFC4648 向量、大小写不敏感 |
 | PR6 图片预览面板 | ⚠️ 未实测 | 需 GUI 会话 |
