@@ -302,6 +302,45 @@
 
   const THEME_KEY = "ae.theme";
   const VIEW_KEY = "ae.view";
+  const SESSION_KEY = "ae.session";
+
+  /** 保存当前工作空间（标签、分栏、视图、排序不需要存，重开时按默认）。 */
+  function saveSession() {
+    try {
+      const data = {
+        tabIndex: state.tabIndex,
+        tabs: state.tabs.map((t) => ({ left: t.left, right: t.right, active: t.active })),
+        view: state.view,
+        showHidden: state.showHidden,
+      };
+      localStorage.setItem(SESSION_KEY, JSON.stringify(data));
+    } catch {
+      /* 隐私模式忽略 */
+    }
+  }
+
+  function loadSession() {
+    try {
+      const raw = localStorage.getItem(SESSION_KEY);
+      if (!raw) return null;
+      const data = JSON.parse(raw);
+      if (!data || !Array.isArray(data.tabs) || data.tabs.length === 0) return null;
+      const tabs = data.tabs
+        .filter((t) => t && typeof t.left === "string" && t.left)
+        .slice(0, 20)
+        .map((t) => ({
+          id: crypto.randomUUID(),
+          left: t.left,
+          right: typeof t.right === "string" && t.right ? t.right : null,
+          active: t.active === "right" && t.right ? "right" : "left",
+        }));
+      if (!tabs.length) return null;
+      const index = Math.min(Math.max(0, Number(data.tabIndex) || 0), tabs.length - 1);
+      return { tabs, tabIndex: index };
+    } catch {
+      return null;
+    }
+  }
 
   function currentTheme() {
     return document.documentElement.dataset.theme || "night";
@@ -961,6 +1000,7 @@
     renderTabs();
     renderPanes();
     renderStatus();
+    saveSession();
   }
 
   // ---------------- 数据加载 ----------------
@@ -1478,9 +1518,16 @@
 
     const home = (state.places.find((x) => x.kind === "home") || state.places[0] || {}).path || "C:\\";
     const hashPath = /(?:^|&)path=([^&]+)/.exec(hash);
-    const initial = hashPath ? decodeURIComponent(hashPath[1]) : home;
-    state.tabs = [{ id: crypto.randomUUID(), left: initial, right: null, active: "left" }];
-    state.tabIndex = 0;
+    const session = hashPath ? null : loadSession();
+
+    if (session) {
+      state.tabs = session.tabs;
+      state.tabIndex = session.tabIndex;
+    } else {
+      const initial = hashPath ? decodeURIComponent(hashPath[1]) : home;
+      state.tabs = [{ id: crypto.randomUUID(), left: initial, right: null, active: "left" }];
+      state.tabIndex = 0;
+    }
 
     // 主题优先，避免首帧闪烁
     const hash = location.hash.replace(/^#/, "");
