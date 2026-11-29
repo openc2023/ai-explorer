@@ -5,12 +5,13 @@
 ## 1. 工具链装在项目内
 
 ```powershell
-pwsh -File scripts/setup-toolchain.ps1   # 下载 rustup-init → .toolchain/{cargo,rustup}
-pwsh -File scripts/run.ps1               # 设置环境变量并 cargo run
+powershell -File scripts/setup-toolchain.ps1   # 下载 rustup-init → .toolchain/{cargo,rustup}
+powershell -File scripts/run.ps1               # 设置环境变量并 cargo run
 ```
 
 - Rust 1.100.1（stable，minimal profile，`x86_64-pc-windows-msvc`），装在 `.toolchain/`，**不写系统目录、不改 PATH、不需要管理员**。
 - MSVC 14.44 + Windows SDK（10.0.22621 / 10.0.26100）本机已有，链接正常。
+- 本机没有 PowerShell 7（`pwsh` 不存在），脚本用 Windows PowerShell 5.1 验证。`.ps1` 文件必须带 **UTF-8 BOM**，否则 5.1 会按系统 ANSI 代码页解析，中文注释直接导致语法错误（本仓库脚本已统一加 BOM）。
 
 ## 2. crates.io 走本地明文镜像
 
@@ -23,7 +24,7 @@ schannel: AcquireCredentialsHandle failed: SEC_E_NO_CREDENTIALS
 node 自带的 TLS 正常，所以：
 
 ```powershell
-pwsh -File scripts/mirror.ps1     # node tools/cargo-mirror.js → 127.0.0.1:7788
+powershell -File scripts/mirror.ps1     # node tools/cargo-mirror.js → 127.0.0.1:7788
 ```
 
 `.cargo/config.toml` 把 `crates-io` 指向 `sparse+http://127.0.0.1:7788/index/`。镜像只转发、不改内容，校验和仍由 cargo 按索引里的 `cksum` 验证。该文件是机器相关的，已 gitignore。
@@ -71,7 +72,7 @@ cargo test -p vfs
 cargo build -p ai-explorer-desktop
 
 # 跑应用（正常桌面会话里）
-pwsh -File scripts/run.ps1
+powershell -File scripts/run.ps1
 
 # 生成占位图标
 node tools/make-icon.js

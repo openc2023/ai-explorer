@@ -1,4 +1,4 @@
-# 启动 AI Explorer（开发版）
+﻿# 启动 AI Explorer（开发版）
 # 用法：pwsh -File scripts/run.ps1
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot

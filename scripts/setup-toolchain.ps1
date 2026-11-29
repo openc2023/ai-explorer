@@ -1,4 +1,4 @@
-# 把 Rust 工具链装进项目内的 .toolchain/（不写系统目录、不改 PATH、不需要管理员）
+﻿# 把 Rust 工具链装进项目内的 .toolchain/（不写系统目录、不改 PATH、不需要管理员）
 # 用法：pwsh -File scripts/setup-toolchain.ps1
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
