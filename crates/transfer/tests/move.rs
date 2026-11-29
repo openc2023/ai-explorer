@@ -275,6 +275,71 @@ fn resume_is_idempotent_and_reuses_journal() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// 源被其他程序独占时，两阶段移动必须在打开阶段失败：
+/// 源和已存在的旧目标都不能被破坏。
+#[cfg(windows)]
+#[test]
+fn locked_source_keeps_existing_target_on_move() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = scratch("locked-move");
+    let (src, dst) = tree(&dir);
+    fs::create_dir_all(&dst).unwrap();
+    fs::write(dst.join("a.txt"), b"old").unwrap();
+
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(src.join("a.txt"))
+        .unwrap();
+
+    let err = move_tree(
+        &spec(&src, &dst, true),
+        &Cancel::new(),
+        &Control::default(),
+        |_, _| {},
+    )
+    .unwrap_err();
+    assert!(err.contains("打开源文件"), "实际错误：{err}");
+
+    assert_eq!(
+        fs::read(dst.join("a.txt")).unwrap(),
+        b"old",
+        "失败时旧目标必须保留"
+    );
+    drop(lock);
+    assert_eq!(
+        fs::read(src.join("a.txt")).unwrap(),
+        b"alpha",
+        "失败时源必须保留"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// 模拟「删除已通过句柄生效、日志还没写 deleted」的崩溃窗口：
+/// 恢复时应把缺失的源视为已完成，而不是报错卡死。
+#[test]
+fn resume_treats_already_deleted_source_as_done() {
+    let dir = scratch("srcgone");
+    let (src, dst) = tree(&dir);
+    let journal = move_copy_phase(
+        &spec(&src, &dst, true),
+        &Cancel::new(),
+        &Control::default(),
+        |_, _| {},
+    )
+    .unwrap();
+
+    fs::remove_file(src.join("a.txt")).unwrap();
+    resume_move(&journal, &Cancel::new(), &Control::default()).expect("恢复应幂等");
+
+    assert!(!src.exists(), "恢复后源目录应清理");
+    assert_eq!(fs::read(dst.join("a.txt")).unwrap(), b"alpha");
+    assert_eq!(fs::read(dst.join("sub/b.txt")).unwrap(), b"beta");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 
 #[test]
 fn file_move_through_engine_is_verified() {

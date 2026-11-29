@@ -8,7 +8,7 @@
 cd C:\Users\USER\Downloads\esp32\ai-explorer
 $env:CARGO_HOME = "$PWD\.toolchain\cargo"; $env:PATH = "$env:CARGO_HOME\bin;$env:PATH"
 $env:TEMP = "$PWD\tmp"; $env:TMP = $env:TEMP
-cargo test            # 95 passed / 0 failed / 4 ignored
+cargo test            # 100 passed / 0 failed / 4 ignored
 ```
 
 | 关注点 | 覆盖 | 位置 |
@@ -26,10 +26,11 @@ cargo test            # 95 passed / 0 failed / 4 ignored
 | 插件禁用/启用持久化 | `disabled.json` 重载后仍生效 | 同上 |
 | 任务调度 | 资源类隔离、按类队列上限、交互优先、worker 空闲回收与 submit 补建、全局并发预算、排队取消、超时不强杀只记账、远程饱和不影响本地 | `task/tests/scheduler.rs`（12 例） |
 | 路径分类 | UNC / `\\?\UNC` / 映射网络盘 / 可移动盘 → 远程池；固定盘、光驱、设备路径、相对路径 → 本地池 | `platform` 单元 8 例 + 桌面壳 1 例 |
-| 传输引擎 | 进度、取消无残留、冲突改名、覆盖失败保留原目标、SHA-256 校验 | `transfer/tests/transfer.rs`（6 例） |
+| 传输引擎 | 进度、取消无残留、冲突改名、覆盖失败保留原目标、SHA-256 校验、先校验临时文件再原子替换 | `transfer/tests/transfer.rs`（7 例） |
+| 源句柄保护 | `FILE_SHARE_READ` 持有期间禁止写入/按路径删除；同一句柄校验 + 删除；独占源失败时源与旧目标均保留 | `transfer/src/source.rs` 单元 2 例 + `transfer/tests/*` 2 例 |
 | 目录树传输 | 嵌套目录、拒绝目标在源内、冲突改名、链接/联接点跳过 | `transfer/tests/tree.rs`（4 例） |
 | 断点续传 | 源 size/mtime 不变则跳过；变化则重传 | 同上（续传用例） |
-| 目录移动两阶段 | 复制校验后删源；复制失败保留源；崩溃后按记录恢复；目标被篡改阻断删源；目标缺失阻断 | `transfer/tests/move.rs`（6 例） |
+| 目录移动两阶段 | 复制校验后删源；复制失败保留源；崩溃后按记录恢复；目标被篡改阻断删源；目标缺失阻断；源已删时恢复幂等 | `transfer/tests/move.rs`（15 例） |
 | 回收站官方接口 | 探针门控：探针失败返回 Unavailable，由调用方回退 | `winrecycle` 2 单元 + 3 ignored 端到端 |
 | 内存增长 | 目录缓存 LRU 12、单目录上限 20 万 | `vfs` 常量 + 代码审查（**未实测 RSS**） |
 

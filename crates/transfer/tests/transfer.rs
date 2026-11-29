@@ -170,3 +170,51 @@ fn overwrite_failure_keeps_original_target() {
     assert!(leftovers.is_empty(), "失败后不应残留临时文件：{leftovers:?}");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// 源被其他程序独占（共享模式 0）时，句柄保护应在打开阶段失败：
+/// 源与旧目标都必须原样保留，不能出现"先删旧目标再复制"的破坏。
+#[cfg(windows)]
+#[test]
+fn locked_source_keeps_old_target_on_overwrite() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = scratch("locked-copy");
+    let src = dir.join("a.txt");
+    fs::write(&src, b"new").unwrap();
+    let dst_dir = dir.join("dst");
+    fs::create_dir_all(&dst_dir).unwrap();
+    fs::write(dst_dir.join("a.txt"), b"old").unwrap();
+
+    // 独占打开源文件：模拟被其他程序锁定的文件。
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&src)
+        .unwrap();
+
+    let mut spec = Spec::new(&src, &dst_dir);
+    spec.conflict = Conflict::Overwrite;
+    let engine = engine();
+    let t = engine.start(spec).expect("start");
+    match t.wait(Duration::from_secs(5)) {
+        WaitOutcome::Done(Err(e)) => assert!(e.contains("打开源文件"), "实际错误：{e}"),
+        other => panic!("源被独占时应失败，实际 {other:?}"),
+    }
+
+    assert_eq!(
+        fs::read(dst_dir.join("a.txt")).unwrap(),
+        b"old",
+        "失败不得替换旧目标"
+    );
+    drop(lock);
+    assert_eq!(fs::read(&src).unwrap(), b"new", "失败不得改动源");
+    let leftovers: Vec<_> = fs::read_dir(&dst_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains("ae-part"))
+        .collect();
+    assert!(leftovers.is_empty(), "失败后不应残留临时文件：{leftovers:?}");
+
+    let _ = fs::remove_dir_all(&dir);
+}

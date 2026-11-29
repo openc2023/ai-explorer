@@ -19,6 +19,9 @@ use task::{
     Cancel, Priority, ProgressSink, ResourceClass, Scheduler, SubmitError, TaskHandle, WaitOutcome,
 };
 
+mod source;
+use source::SourceFile;
+
 const CHUNK: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,7 +224,12 @@ fn copy_once(
         return Err(CopyError::Cancelled);
     }
 
-    let meta = fs::metadata(&spec.src).map_err(|e| CopyError::Failed(format!("读取源文件：{e}")))?;
+    // 句柄保护：源从打开到校验结束都只允许别人读。打开失败时源与旧目标都不动。
+    let mut source = SourceFile::open_read(&spec.src)
+        .map_err(|e| CopyError::Failed(format!("打开源文件：{e}")))?;
+    let meta = source
+        .metadata()
+        .map_err(|e| CopyError::Failed(format!("读取源文件：{e}")))?;
     if !meta.is_file() {
         return Err(CopyError::Failed("当前只支持单文件传输".into()));
     }
@@ -240,78 +248,33 @@ fn copy_once(
     };
 
     let part = part_path(&target, id);
-
-    let mut reader =
-        File::open(&spec.src).map_err(|e| CopyError::Failed(format!("打开源文件：{e}")))?;
-    let mut writer =
-        File::create(&part).map_err(|e| CopyError::Failed(format!("创建临时文件：{e}")))?;
-
-    let mut buf = vec![0u8; CHUNK];
     let mut done: u64 = 0;
 
-    loop {
-        if !control.wait_if_paused(cancel) {
-            drop(writer);
-            let _ = fs::remove_file(&part);
-            return Err(CopyError::Cancelled);
+    copy_open_source(
+        &mut source,
+        meta.len(),
+        &part,
+        &target,
+        spec.verify,
+        cancel,
+        control,
+        |n| {
+            done += n;
+            sink.report(done, Some(meta.len()));
+            let _ = tx.send(Event::Progress {
+                id,
+                done,
+                total: Some(meta.len()),
+            });
+        },
+    )
+    .map_err(|e| {
+        if e == "cancelled" {
+            CopyError::Cancelled
+        } else {
+            CopyError::Failed(e)
         }
-        if cancel.is_cancelled() {
-            drop(writer);
-            let _ = fs::remove_file(&part);
-            return Err(CopyError::Cancelled);
-        }
-
-        let n = match reader.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(e) => {
-                drop(writer);
-                let _ = fs::remove_file(&part);
-                return Err(CopyError::Failed(format!("读取失败：{e}")));
-            }
-        };
-
-        if let Err(e) = writer.write_all(&buf[..n]) {
-            drop(writer);
-            let _ = fs::remove_file(&part);
-            return Err(CopyError::Failed(format!("写入失败：{e}")));
-        }
-
-        done += n as u64;
-        sink.report(done, Some(meta.len()));
-        let _ = tx.send(Event::Progress {
-            id,
-            done,
-            total: Some(meta.len()),
-        });
-    }
-
-    if let Err(e) = writer.sync_all() {
-        drop(writer);
-        let _ = fs::remove_file(&part);
-        return Err(CopyError::Failed(format!("落盘失败：{e}")));
-    }
-    drop(writer);
-
-    if cancel.is_cancelled() {
-        let _ = fs::remove_file(&part);
-        return Err(CopyError::Cancelled);
-    }
-
-    // 覆盖：不预删旧目标。临时文件已完整落盘，交给 rename 做原子替换；
-    // 替换失败时旧目标保持原样（Windows 上等价于 MoveFileEx(REPLACE_EXISTING)）。
-
-    if let Err(e) = fs::rename(&part, &target) {
-        let _ = fs::remove_file(&part);
-        return Err(CopyError::Failed(format!("提交目标文件：{e}")));
-    }
-
-    if spec.verify {
-        if let Err(e) = verify_files(&spec.src, &target) {
-            let _ = fs::remove_file(&target);
-            return Err(CopyError::Failed(format!("完整性校验失败：{e}")));
-        }
-    }
+    })?;
 
     Ok(Outcome::Done(target))
 }
@@ -489,47 +452,141 @@ fn save_journal(path: &Path, journal: &Journal) -> Result<(), String> {
     fs::rename(&tmp, path).map_err(|e| format!("提交续传记录：{e}"))
 }
 
+fn simple_part_path(target: &Path) -> PathBuf {
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "transfer".to_string());
+    target.with_file_name(format!("{name}.ae-part"))
+}
+
+/// 从已打开的受保护源句柄写临时文件，校验通过后再原子替换目标。
+///
+/// 关键顺序：**先校验临时文件、后 rename**。因此覆盖已有目标时，任何失败
+/// （读错、写错、落盘错、校验不一致、取消）都不会碰旧目标。
+///
+/// `verify = true` 时返回复制期间从源句柄算出的 SHA-256（移动日志用它记录
+/// 源指纹，避免复制完成后按路径重开、读到另一个文件）。
+fn copy_open_source(
+    source: &mut SourceFile,
+    expected_len: u64,
+    part: &Path,
+    target: &Path,
+    verify: bool,
+    cancel: &Cancel,
+    control: &Control,
+    mut on_bytes: impl FnMut(u64),
+) -> Result<Option<[u8; 32]>, String> {
+    source
+        .rewind()
+        .map_err(|e| format!("定位源文件：{e}"))?;
+
+    let mut writer = File::create(part).map_err(|e| format!("创建临时文件：{e}"))?;
+    let mut buf = vec![0u8; CHUNK];
+    let mut hasher = Sha256::new();
+    let mut done: u64 = 0;
+
+    loop {
+        if !control.wait_if_paused(cancel) || cancel.is_cancelled() {
+            drop(writer);
+            let _ = fs::remove_file(part);
+            return Err("cancelled".into());
+        }
+
+        let n = match source.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) => {
+                drop(writer);
+                let _ = fs::remove_file(part);
+                return Err(format!("读取失败：{e}"));
+            }
+        };
+
+        if let Err(e) = writer.write_all(&buf[..n]) {
+            drop(writer);
+            let _ = fs::remove_file(part);
+            return Err(format!("写入失败：{e}"));
+        }
+
+        if verify {
+            hasher.update(&buf[..n]);
+        }
+        done += n as u64;
+        on_bytes(n as u64);
+    }
+
+    if let Err(e) = writer.sync_all() {
+        drop(writer);
+        let _ = fs::remove_file(part);
+        return Err(format!("落盘失败：{e}"));
+    }
+    drop(writer);
+
+    if cancel.is_cancelled() {
+        let _ = fs::remove_file(part);
+        return Err("cancelled".into());
+    }
+
+    if done != expected_len {
+        let _ = fs::remove_file(part);
+        return Err(format!(
+            "源文件大小在复制过程中变化：期望 {expected_len} 字节，实际 {done} 字节"
+        ));
+    }
+
+    let src_hash = if verify {
+        let expected: [u8; 32] = hasher.finalize().into();
+        let actual = match sha256_file(part) {
+            Ok(h) => h,
+            Err(e) => {
+                let _ = fs::remove_file(part);
+                return Err(format!("校验临时文件失败：{e}"));
+            }
+        };
+        if actual != expected {
+            let _ = fs::remove_file(part);
+            return Err("完整性校验失败：临时文件与源内容不一致".into());
+        }
+        Some(expected)
+    } else {
+        None
+    };
+
+    // 旧目标在这里才被替换；rename 失败时临时文件删除、旧目标原样保留。
+    if let Err(e) = fs::rename(part, target) {
+        let _ = fs::remove_file(part);
+        return Err(format!("提交目标文件：{e}"));
+    }
+    Ok(src_hash)
+}
+
 fn copy_file_to(
     src: &Path,
     target: &Path,
     verify: bool,
     cancel: &Cancel,
     control: &Control,
-    mut on_bytes: impl FnMut(u64),
-) -> Result<(), String> {
-    let part = target.with_file_name(format!(
-        "{}.ae-part",
-        target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-    ));
-    let mut reader = File::open(src).map_err(|e| format!("打开源文件：{e}"))?;
-    let mut writer = File::create(&part).map_err(|e| format!("创建临时文件：{e}"))?;
-
-    let mut buf = vec![0u8; CHUNK];
-    loop {
-        if !control.wait_if_paused(cancel) || cancel.is_cancelled() {
-            drop(writer);
-            let _ = fs::remove_file(&part);
-            return Err("cancelled".into());
-        }
-        let n = reader.read(&mut buf).map_err(|e| format!("读取：{e}"))?;
-        if n == 0 {
-            break;
-        }
-        writer.write_all(&buf[..n]).map_err(|e| format!("写入：{e}"))?;
-        on_bytes(n as u64);
+    on_bytes: impl FnMut(u64),
+) -> Result<Option<[u8; 32]>, String> {
+    let mut source = SourceFile::open_read(src).map_err(|e| format!("打开源文件：{e}"))?;
+    let meta = source
+        .metadata()
+        .map_err(|e| format!("读取源文件：{e}"))?;
+    if !meta.is_file() {
+        return Err(format!("源不是普通文件：{}", src.display()));
     }
-    writer.sync_all().map_err(|e| format!("落盘：{e}"))?;
-    drop(writer);
-
-    fs::rename(&part, target).map_err(|e| {
-        let _ = fs::remove_file(&part);
-        format!("提交目标：{e}")
-    })?;
-
-    if verify {
-        verify_files(src, target)?;
-    }
-    Ok(())
+    let part = simple_part_path(target);
+    copy_open_source(
+        &mut source,
+        meta.len(),
+        &part,
+        target,
+        verify,
+        cancel,
+        control,
+        on_bytes,
+    )
 }
 
 /// 目录树复制：跳过链接/联接点，拒绝目标位于源内部，支持可校验的续传。
@@ -594,7 +651,7 @@ pub fn copy_tree(
             target
         };
 
-        copy_file_to(&src.join(&rel), &target, spec.verify, cancel, control, |n| {
+        let _ = copy_file_to(&src.join(&rel), &target, spec.verify, cancel, control, |n| {
             progress(done + n, Some(total));
         })?;
 
@@ -636,7 +693,7 @@ impl Engine {
                 let _ = events.send(Event::Progress { id, done, total });
             });
             match result {
-                Ok(skipped) => {
+                Ok(_skipped) => {
                     let _ = tx.send(Event::Done { id, path: spec_copy.dst.clone(), skipped: Vec::new() });
                     Ok(())
                 }
@@ -767,25 +824,17 @@ pub fn move_copy_phase(
                 continue;
             }
         }
-        if target.exists() {
-            fs::remove_file(&target)
-                .map_err(|e| format!("清理未完成的目标失败：{}：{e}", target.display()))?;
-        }
+        // 不预删已有目标：copy_file_to 先写临时文件、校验通过后才原子替换，
+        // 这样复制失败时旧目标和源都保持原样。
 
-        copy_file_to(&src.join(&rel), &target, spec.verify, cancel, control, |n| {
+        let src_hash = copy_file_to(&src.join(&rel), &target, true, cancel, control, |n| {
             progress(done + n, Some(total));
-        })?;
+        })?
+        .ok_or_else(|| format!("移动复制未返回源指纹：{}", target.display()))?;
 
         let meta = fs::metadata(&target).map_err(|e| format!("读取目标：{e}"))?;
         if meta.len() != size {
             return Err(format!("目标大小不一致：{}", target.display()));
-        }
-
-        // 移动一律做强校验：记录源哈希，并确认目标与源一致。
-        let src_hash = sha256_file(&src.join(&rel))?;
-        let target_hash = sha256_file(&target)?;
-        if src_hash != target_hash {
-            return Err(format!("复制后内容不一致：{}", target.display()));
         }
 
         done += size;
@@ -841,23 +890,59 @@ pub fn finish_move(
         if meta.len() != journal.entries[i].size {
             return Err(format!("目标大小变化，停止删除源：{}", target.display()));
         }
-        // 复核源文件身份：大小、mtime、内容指纹都必须与复制时一致。
+
         let src_path = src_root.join(journal.entries[i].rel.replace('/', "\\"));
-        let src_meta = fs::metadata(&src_path)
-            .map_err(|e| format!("源文件不可读，停止删除：{e}"))?;
-        if src_meta.len() != journal.entries[i].size || mtime_ms(&src_meta) != journal.entries[i].mtime_ms {
-            return Err(format!("源文件在复制后发生变化，停止删除：{}", src_path.display()));
-        }
-        if let Some(expected) = &journal.entries[i].src_sha {
-            let actual = hex(&sha256_file(&src_path)?);
-            let target_hash = hex(&sha256_file(&target)?);
-            if &actual != expected || &target_hash != expected {
-                return Err(format!("源或目标内容指纹不一致，停止删除：{}", src_path.display()));
+
+        // 用受保护句柄校验并删除同一个文件：从打开到删除之间别人不能写/删它。
+        let mut source = match SourceFile::open_for_move(&src_path) {
+            Ok(s) => Some(s),
+            // 崩溃前删除挂起已生效、但日志还没来得及记 deleted：只要目标仍匹配，按已完成处理。
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("源文件不可读，停止删除：{e}")),
+        };
+
+        if let Some(src) = source.as_mut() {
+            // 复核源文件身份：大小、mtime、内容指纹都必须与复制时一致。
+            let src_meta = src
+                .metadata()
+                .map_err(|e| format!("读取源文件失败，停止删除：{e}"))?;
+            if src_meta.len() != journal.entries[i].size
+                || mtime_ms(&src_meta) != journal.entries[i].mtime_ms
+            {
+                return Err(format!(
+                    "源文件在复制后发生变化，停止删除：{}",
+                    src_path.display()
+                ));
+            }
+            if let Some(expected) = &journal.entries[i].src_sha {
+                let actual = hex(
+                    &src
+                        .sha256()
+                        .map_err(|e| format!("计算源文件指纹失败，停止删除：{e}"))?,
+                );
+                if &actual != expected {
+                    return Err(format!(
+                        "源或目标内容指纹不一致，停止删除：{}",
+                        src_path.display()
+                    ));
+                }
             }
         }
 
-        fs::remove_file(src_root.join(journal.entries[i].rel.replace('/', "\\")))
-            .map_err(|e| format!("删除源文件失败，已停止：{e}"))?;
+        if let Some(expected) = &journal.entries[i].src_sha {
+            let target_hash = hex(&sha256_file(&target)?);
+            if &target_hash != expected {
+                return Err(format!(
+                    "源或目标内容指纹不一致，停止删除：{}",
+                    src_path.display()
+                ));
+            }
+        }
+
+        if let Some(src) = source {
+            src.delete()
+                .map_err(|e| format!("删除源文件失败，已停止：{e}"))?;
+        }
         journal.entries[i].deleted = true;
         save_move_journal(journal_path, &journal)?;
         done += journal.entries[i].size;
@@ -942,19 +1027,16 @@ pub fn resume_move(
                 fs::create_dir_all(parent).map_err(|e| format!("创建子目录：{e}"))?;
             }
 
-            copy_file_to(&src, &target, true, cancel, control, |_| {})?;
+            let hash = copy_file_to(&src, &target, true, cancel, control, |_| {})?
+                .ok_or_else(|| format!("恢复复制未返回源指纹：{}", target.display()))?;
             let meta = fs::metadata(&target).map_err(|e| format!("读取目标：{e}"))?;
             if meta.len() != journal.entries[i].size {
                 return Err(format!("目标大小不一致：{}", target.display()));
             }
-            let hash = hex(&sha256_file(&src)?);
-            if hex(&sha256_file(&target)?) != hash {
-                return Err(format!("目标内容不一致：{}", target.display()));
-            }
 
             journal.entries[i].copied = true;
             journal.entries[i].verified = true;
-            journal.entries[i].src_sha = Some(hash);
+            journal.entries[i].src_sha = Some(hex(&hash));
             save_move_journal(journal_path, &journal)?;
         }
 
@@ -987,7 +1069,7 @@ impl Engine {
                         }
                     }
                     let total = fs::metadata(&spec_copy.src).ok().map(|m| m.len());
-                    move_file_once(&spec_copy.src, &spec_copy.dst, true, cancel, &job_control, |done| {
+                    move_file_once(&spec_copy.src, &spec_copy.dst, cancel, &job_control, |done| {
                         let _ = events.send(Event::Progress { id, done, total });
                     })?;
                     Ok::<Vec<String>, String>(Vec::new())
@@ -1001,7 +1083,7 @@ impl Engine {
             })();
 
             match result {
-                Ok(skipped) => {
+                Ok(_skipped) => {
                     let _ = tx.send(Event::Done { id, path: spec_copy.dst.clone(), skipped: Vec::new() });
                     Ok(())
                 }
@@ -1024,7 +1106,6 @@ impl Engine {
 fn move_file_once(
     src: &Path,
     dst: &Path,
-    verify: bool,
     cancel: &Cancel,
     control: &Control,
     on_bytes: impl FnMut(u64),
@@ -1036,15 +1117,30 @@ fn move_file_once(
         fs::create_dir_all(parent).map_err(|e| format!("创建目标目录：{e}"))?;
     }
 
-    copy_file_to(src, dst, verify, cancel, control, on_bytes)?;
-
-    // 删源前再核对一次内容，避免复制完成后源被改。
-    let src_hash = sha256_file(src)?;
-    let dst_hash = sha256_file(dst)?;
-    if src_hash != dst_hash {
-        return Err("复制后校验失败，保留源文件".into());
+    // 从打开到删除都持有同一个受保护句柄：复制、校验、删源针对的是同一份文件，
+    // 期间其他程序不能写入或替换它。任何一步失败都保留源（目标若已存在也未被预删）。
+    let mut source = SourceFile::open_for_move(src).map_err(|e| format!("打开源文件：{e}"))?;
+    let meta = source
+        .metadata()
+        .map_err(|e| format!("读取源文件：{e}"))?;
+    if !meta.is_file() {
+        return Err(format!("源不是普通文件：{}", src.display()));
     }
+    let part = simple_part_path(dst);
+    // 移动一律强校验：目标内容与源句柄算出的 SHA-256 一致后才删源。
+    copy_open_source(
+        &mut source,
+        meta.len(),
+        &part,
+        dst,
+        true,
+        cancel,
+        control,
+        on_bytes,
+    )?;
 
-    fs::remove_file(src).map_err(|e| format!("删除源文件失败：{e}"))?;
+    source
+        .delete()
+        .map_err(|e| format!("删除源文件失败：{e}"))?;
     Ok(())
 }
