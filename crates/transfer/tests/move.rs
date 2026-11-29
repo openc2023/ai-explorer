@@ -241,3 +241,36 @@ fn journal_has_unique_task_id_and_reports_skipped() {
     assert_ne!(name, ".ae-move-journal.json");
     let _ = fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn resume_is_idempotent_and_reuses_journal() {
+    let dir = scratch("idem");
+    let (src, dst) = tree(&dir);
+    let journal = move_copy_phase(
+        &spec(&src, &dst, true),
+        &Cancel::new(),
+        &Control::default(),
+        |_, _| {},
+    )
+    .unwrap();
+
+    let name = journal.file_name().unwrap().to_string_lossy().into_owned();
+    resume_move(&journal, &Cancel::new(), &Control::default()).unwrap();
+
+    assert!(!src.exists(), "恢复后应完成删源");
+    assert!(!journal.exists(), "原任务日志应删除");
+    let leftovers: Vec<String> = fs::read_dir(&dst)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(".ae-move-"))
+        .collect();
+    assert!(leftovers.is_empty(), "不得残留其它移动日志：{leftovers:?}");
+
+    // 再恢复一次：日志已不存在，应明确报错而不是重复操作。
+    let err = resume_move(&journal, &Cancel::new(), &Control::default()).unwrap_err();
+    assert!(!err.is_empty());
+    assert!(!name.is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}

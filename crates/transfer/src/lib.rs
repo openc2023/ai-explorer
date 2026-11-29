@@ -929,23 +929,49 @@ pub fn resume_move(
     cancel: &Cancel,
     control: &Control,
 ) -> Result<(), String> {
-    let journal = load_move_journal(journal_path)?;
+    let mut journal = load_move_journal(journal_path)?;
+    let src_root = PathBuf::from(&journal.src_root);
+    let dst_root = PathBuf::from(&journal.dst_root);
+
+    // 复制阶段未完成：在原日志上继续，绝不生成新 task_id。
     if journal.phase == "copy" {
-        let src = PathBuf::from(&journal.src_root);
-        let dst = PathBuf::from(&journal.dst_root);
-        let spec = MoveSpec {
-            src,
-            dst,
-            verify: journal.verify,
-            force_two_phase: true,
-        };
-        let j = move_copy_phase(&spec, cancel, control, |_, _| {})?;
-        let _ = finish_move(&j, cancel, |_, _| {})?;
-        Ok(())
-    } else {
-        let _ = finish_move(journal_path, cancel, |_, _| {})?;
-        Ok(())
+        for i in 0..journal.entries.len() {
+            if journal.entries[i].copied && journal.entries[i].verified {
+                continue;
+            }
+            if cancel.is_cancelled() {
+                return Err("cancelled".into());
+            }
+
+            let rel = journal.entries[i].rel.replace('/', "\\");
+            let src = src_root.join(&rel);
+            let target = dst_root.join(&rel);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("创建子目录：{e}"))?;
+            }
+
+            copy_file_to(&src, &target, true, cancel, control, |_| {})?;
+            let meta = fs::metadata(&target).map_err(|e| format!("读取目标：{e}"))?;
+            if meta.len() != journal.entries[i].size {
+                return Err(format!("目标大小不一致：{}", target.display()));
+            }
+            let hash = hex(&sha256_file(&src)?);
+            if hex(&sha256_file(&target)?) != hash {
+                return Err(format!("目标内容不一致：{}", target.display()));
+            }
+
+            journal.entries[i].copied = true;
+            journal.entries[i].verified = true;
+            journal.entries[i].src_sha = Some(hash);
+            save_move_journal(journal_path, &journal)?;
+        }
+
+        journal.phase = "delete".into();
+        save_move_journal(journal_path, &journal)?;
     }
+
+    let _ = finish_move(journal_path, cancel, |_, _| {})?;
+    Ok(())
 }
 
 impl Engine {
