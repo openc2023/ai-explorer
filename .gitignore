@@ -1,0 +1,30 @@
+# Rust
+/target
+**/target/
+*.pdb
+*.exe
+*.dll
+*.lib
+
+# Node / Tauri
+node_modules/
+dist/
+dist-ssr/
+.vite/
+apps/desktop/src-tauri/target/
+*.local
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 本地数据（便携模式目录、缓存、日志、测试树）
+.local/
+data/
+cache/
+logs/
+*.log
+/tmp/
