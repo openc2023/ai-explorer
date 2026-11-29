@@ -4,7 +4,9 @@
 
 当前状态：**M1 进行中。** 已有可编译、可测试的第一版：统一文件系统抽象（分页、取消、能力声明）+ Tauri 外壳 + 双栏/标签/虚拟列表界面。GUI 窗口在本次开发环境里无法启动（环境限制，见 [`docs/DEV.md`](docs/DEV.md)），界面通过无头浏览器渲染验证。
 
-![界面](mockups/app-v1-split.png)
+![界面](mockups/theme-night.png)
+
+四套主题（夜航 / 暖石 / 纸白 / 北境）+ 13 类文件类型徽标，颜色全部走令牌：[`夜航`](mockups/theme-night.png) · [`纸白`](mockups/theme-paper.png) · [`北境`](mockups/theme-nord.png)，规则见 [`docs/THEMING.md`](docs/THEMING.md)。
 
 任何"已支持"的说法，都必须先在 [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md) 里有对应条目并实测过。
 
@@ -24,6 +26,7 @@
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | M0–M7 分阶段计划，Windows 优先，Linux 后置 |
 | [`docs/DEV.md`](docs/DEV.md) | 本机开发环境：项目内工具链、crates.io 镜像、无打包步骤的原因、GUI 限制 |
 | [`docs/ANTIVIRUS.md`](docs/ANTIVIRUS.md) | 杀毒/SmartScreen 误报治理：行为约束 A1–A10、签名方案、白名单脚本、申诉流程 |
+| [`docs/THEMING.md`](docs/THEMING.md) | 主题与文件类型：令牌层、新增主题三步、13 类类型映射 |
 | [`docs/adr/0004-antivirus-false-positives.md`](docs/adr/0004-antivirus-false-positives.md) | 决策记录：误报治理优先，白名单只做显式可撤销的辅助 |
 | [`docs/adr/0001-ai-is-optional.md`](docs/adr/0001-ai-is-optional.md) | 决策记录：AI 为可选增强层（R1–R6 规则、边界清单、反例、CI 验证） |
 | [`docs/PLUGINS.md`](docs/PLUGINS.md) | 插件规格：清单字段、权限作用域、生命周期、进程限额、共享内存、版本策略、冻结范围、自证计划 |

@@ -16,15 +16,35 @@
   const invoke = isDesktop ? (cmd, args) => internals.invoke(cmd, args) : null;
 
   const MOCK_PATHS = {
+    "C:\\Users\\USER": [
+      ["Desktop", "dir"],
+      ["Downloads", "dir"],
+      ["Documents", "dir"],
+      ["Pictures", "dir"],
+      ["esp32", "dir"],
+      ["studio", "dir"],
+      ["notes.md", "file", 1200],
+      ["todo.txt", "file", 320],
+    ],
+    "C:\\Users": [
+      ["USER", "dir"],
+      ["Public", "dir"],
+      ["Default", "dir"],
+      ["desktop.ini", "file", 282],
+    ],
     "C:\\Users\\USER\\Downloads": [
       ["esp32", "dir"],
       ["ai-explorer", "dir"],
       ["deskscope", "dir"],
-      ["archive", "dir"],
       ["releases", "dir"],
       ["radar_mouse_3d_prototype.zip", "file", 162614703],
-      ["neuui.zip", "file", 1332577],
+      ["scene_final.blend", "file", 18874368],
+      ["chair_hero.glb", "file", 5242880],
+      ["beauty_v3.exr", "file", 41943040],
+      ["render_preview.mp4", "file", 25165824],
       ["PROJECT_HANDOFF.md", "file", 3451],
+      ["package.json", "file", 1024],
+      ["main.rs", "file", 8192],
     ],
     "C:\\Users\\USER\\Downloads\\esp32": [
       ["ai-explorer", "dir"],
@@ -32,21 +52,42 @@
       ["esp32_test_lab", "dir"],
       ["firmware-analysis", "dir"],
       ["tools", "dir"],
+      ["firmware.bin", "file", 1310720],
+      ["platformio.ini", "file", 512],
+      ["main.cpp", "file", 6144],
       ["AGENTS.md", "file", 3179],
       ["README.md", "file", 1045],
-      ["radar_mouse_3d_prototype.zip", "file", 162614703],
     ],
   };
 
+  const MOCK_FALLBACK = [
+    ["renders", "dir"],
+    ["textures", "dir"],
+    ["scripts", "dir"],
+    ["beauty_v1.exr", "file", 24117248],
+    ["beauty_v2.exr", "file", 26214400],
+    ["normal_4k.png", "file", 8388608],
+    ["roughness.png", "file", 4194304],
+    ["scene.blend", "file", 12582912],
+    ["chair.glb", "file", 3670016],
+    ["tyre.stl", "file", 1048576],
+    ["clip_01.mp4", "file", 52428800],
+    ["ambient.wav", "file", 10485760],
+    ["SFPro.woff2", "file", 262144],
+    ["anim.abc", "file", 18874368],
+    ["export.zip", "file", 73400320],
+    ["config.toml", "file", 2048],
+    ["notes.md", "file", 812],
+    ["data.csv", "file", 65536],
+    ["build.ps1", "file", 4096],
+    ["main.rs", "file", 6144],
+    ["app.py", "file", 3072],
+    ["shader.glsl", "file", 1536],
+    ["icon.svg", "file", 2048],
+  ];
+
   function mockList(path, opts) {
-    const base = MOCK_PATHS[path] || [
-      ["renders", "dir"],
-      ["textures", "dir"],
-      ["beauty_v1.exr", "file", 24117248],
-      ["beauty_v2.exr", "file", 26214400],
-      ["normal.png", "file", 1048576],
-      ["README.md", "file", 812],
-    ];
+    const base = MOCK_PATHS[path] || MOCK_FALLBACK;
     const rows = base
       .map(([name, kind, size]) => ({
         name,
@@ -163,6 +204,124 @@
     const parts = path.replace(/[\\/]+$/, "").split(/[\\/]/);
     return parts[parts.length - 1] || path;
   };
+
+  // ---------------- 主题 ----------------
+
+  const THEMES = [
+    { id: "night", name: "夜航", dot: "#4c8dff" },
+    { id: "slate", name: "暖石", dot: "#e0a458" },
+    { id: "paper", name: "纸白", dot: "#2f6feb" },
+    { id: "nord", name: "北境", dot: "#88c0d0" },
+  ];
+
+  const THEME_KEY = "ae.theme";
+
+  function currentTheme() {
+    return document.documentElement.dataset.theme || "night";
+  }
+
+  function applyTheme(id) {
+    const t = THEMES.find((x) => x.id === id) || THEMES[0];
+    document.documentElement.dataset.theme = t.id;
+    try {
+      localStorage.setItem(THEME_KEY, t.id);
+    } catch {
+      /* 隐私模式忽略 */
+    }
+    renderThemes();
+  }
+
+  function renderThemes() {
+    const box = $("#themes");
+    if (!box) return;
+    box.innerHTML = "";
+    THEMES.forEach((t, i) => {
+      const b = document.createElement("button");
+      b.className = "theme-dot" + (t.id === currentTheme() ? " active" : "");
+      b.style.setProperty("--dot", t.dot);
+      b.title = `主题：${t.name}（Ctrl+Shift+${i + 1}）`;
+      b.addEventListener("click", () => applyTheme(t.id));
+      box.appendChild(b);
+    });
+    const label = document.createElement("span");
+    label.className = "theme-name";
+    label.textContent = (THEMES.find((x) => x.id === currentTheme()) || THEMES[0]).name;
+    box.appendChild(label);
+  }
+
+  // ---------------- 文件类型 ----------------
+  // 颜色只在 CSS 令牌里定义（--t-*），这里只负责"分类 + 三字缩写"。
+
+  const EXT_TYPES = {
+    rs: ["code", "RS"], py: ["code", "PY"], js: ["code", "JS"], mjs: ["code", "MJS"],
+    ts: ["code", "TS"], tsx: ["code", "TSX"], jsx: ["code", "JSX"],
+    c: ["code", "C"], h: ["code", "H"], cpp: ["code", "C++"], cc: ["code", "C++"],
+    hpp: ["code", "H++"], cs: ["code", "C#"], go: ["code", "GO"], java: ["code", "JV"],
+    kt: ["code", "KT"], swift: ["code", "SW"], lua: ["code", "LUA"],
+    sh: ["code", "SH"], bash: ["code", "SH"], ps1: ["code", "PS1"], bat: ["code", "BAT"],
+    glsl: ["code", "GLSL"], hlsl: ["code", "HLSL"], wgsl: ["code", "WGSL"], metal: ["code", "MTL"],
+    css: ["code", "CSS"], scss: ["code", "SCSS"], html: ["code", "HTML"], htm: ["code", "HTML"],
+    vue: ["code", "VUE"], svelte: ["code", "SV"], php: ["code", "PHP"], rb: ["code", "RB"],
+
+    json: ["config", "JSON"], jsonc: ["config", "JSON"], toml: ["config", "TOML"],
+    yaml: ["config", "YML"], yml: ["config", "YML"], ini: ["config", "INI"],
+    env: ["config", "ENV"], conf: ["config", "CONF"], lock: ["config", "LOCK"],
+
+    md: ["doc", "MD"], txt: ["doc", "TXT"], pdf: ["doc", "PDF"], doc: ["doc", "DOC"],
+    docx: ["doc", "DOC"], rtf: ["doc", "RTF"], log: ["doc", "LOG"],
+
+    csv: ["data", "CSV"], tsv: ["data", "TSV"], xlsx: ["data", "XLS"], xls: ["data", "XLS"],
+    parquet: ["data", "PQ"], db: ["data", "DB"], sqlite: ["data", "DB"], sql: ["data", "SQL"],
+
+    png: ["image", "PNG"], jpg: ["image", "JPG"], jpeg: ["image", "JPG"], webp: ["image", "WEBP"],
+    gif: ["image", "GIF"], bmp: ["image", "BMP"], tif: ["image", "TIF"], tiff: ["image", "TIF"],
+    psd: ["image", "PSD"], exr: ["image", "EXR"], hdr: ["image", "HDR"], tga: ["image", "TGA"],
+    dds: ["image", "DDS"], svg: ["image", "SVG"], ico: ["image", "ICO"], ai: ["image", "AI"],
+
+    mp4: ["video", "MP4"], mkv: ["video", "MKV"], mov: ["video", "MOV"], avi: ["video", "AVI"],
+    webm: ["video", "WEBM"], mxf: ["video", "MXF"],
+
+    wav: ["audio", "WAV"], mp3: ["audio", "MP3"], flac: ["audio", "FLAC"], ogg: ["audio", "OGG"],
+    aac: ["audio", "AAC"],
+
+    glb: ["model", "GLB"], gltf: ["model", "GLT"], obj: ["model", "OBJ"], fbx: ["model", "FBX"],
+    stl: ["model", "STL"], blend: ["model", "BLD"], blend1: ["model", "BAK"], usd: ["model", "USD"],
+    usdz: ["model", "USDZ"], abc: ["model", "ABC"], ply: ["model", "PLY"], vdb: ["model", "VDB"],
+
+    zip: ["archive", "ZIP"], rar: ["archive", "RAR"], "7z": ["archive", "7Z"], tar: ["archive", "TAR"],
+    gz: ["archive", "GZ"], xz: ["archive", "XZ"], zst: ["archive", "ZST"],
+
+    ttf: ["font", "TTF"], otf: ["font", "OTF"], woff: ["font", "WOFF"], woff2: ["font", "W2"],
+
+    exe: ["exe", "EXE"], dll: ["exe", "DLL"], msi: ["exe", "MSI"], sys: ["exe", "SYS"],
+    so: ["exe", "SO"], dylib: ["exe", "DYLIB"], bin: ["exe", "BIN"], iso: ["exe", "ISO"],
+  };
+
+  function extOf(name) {
+    const i = name.lastIndexOf(".");
+    return i > 0 && i < name.length - 1 ? name.slice(i + 1).toLowerCase() : "";
+  }
+
+  function typeOf(entry) {
+    if (entry.kind === "dir") return { cat: "dir", abbr: "" };
+    const ext = extOf(entry.name);
+    const hit = EXT_TYPES[ext];
+    if (hit) return { cat: hit[0], abbr: hit[1] };
+    if (!ext) return { cat: "other", abbr: "" };
+    return { cat: "other", abbr: ext.slice(0, 3).toUpperCase() };
+  }
+
+  function makeIcon(entry) {
+    const { cat, abbr } = typeOf(entry);
+    const ico = document.createElement("span");
+    ico.className = cat === "dir" ? "ico dir" : "ico";
+    ico.title = cat === "dir" ? "文件夹" : abbr || "文件";
+    if (cat !== "dir") {
+      ico.style.setProperty("--tint", `var(--t-${cat})`);
+      ico.textContent = abbr;
+    }
+    return ico;
+  }
 
   // ---------------- 状态 ----------------
 
@@ -421,8 +580,7 @@
       (entry.hidden ? " hidden-entry" : "");
     row.dataset.index = String(index);
 
-    const ico = document.createElement("span");
-    ico.className = `ico ${entry.kind === "dir" ? "dir" : entry.kind === "symlink" ? "symlink" : "file"}`;
+    const ico = makeIcon(entry);
 
     const name = document.createElement("span");
     name.className = "name";
@@ -612,6 +770,12 @@
 
   function onKey(e) {
     const p = getPane(activePath());
+    if (e.ctrlKey && e.shiftKey && /^[1-4]$/.test(e.key)) {
+      e.preventDefault();
+      const pick = THEMES[Number(e.key) - 1];
+      if (pick) applyTheme(pick.id);
+      return;
+    }
     if (e.ctrlKey && e.key.toLowerCase() === "t") {
       e.preventDefault();
       newTab(activePath());
@@ -701,11 +865,23 @@
     state.tabs = [{ id: crypto.randomUUID(), left: home, right: null, active: "left" }];
     state.tabIndex = 0;
 
-    $("#env").textContent = isDesktop ? `${home}` : "浏览器预览（假数据）";
+    // 主题优先，避免首帧闪烁
+    const hash = location.hash.replace(/^#/, "");
+    const hashTheme = /(?:^|&)theme=([a-z]+)/.exec(hash);
+    let savedTheme = null;
+    try {
+      savedTheme = localStorage.getItem(THEME_KEY);
+    } catch {
+      /* 隐私模式忽略 */
+    }
+    applyTheme(hashTheme ? hashTheme[1] : savedTheme || "night");
+
+    const envEl = $("#env");
+    if (envEl) envEl.textContent = isDesktop ? home : "浏览器预览（假数据）";
     renderAll();
 
     // 方便截图/演示：URL 加 #split 直接进双栏。
-    if (location.hash === "#split") toggleSplit();
+    if (hash.split("&").includes("split")) toggleSplit();
   }
 
   boot();

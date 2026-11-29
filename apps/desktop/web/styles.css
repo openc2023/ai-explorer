@@ -1,7 +1,39 @@
+/* ============================================================
+   令牌层 → 主题层 → 组件层。
+   规则：组件里不出现任何颜色字面量，只引用 var(--token)。
+   新增主题 = 复制一个 [data-theme="..."] 块，不改任何组件。
+   ============================================================ */
+
 :root {
+  --row-h: 26px;
+  --mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
+  --sans: "Segoe UI Variable Text", "Microsoft YaHei UI", system-ui, sans-serif;
+  --radius: 6px;
+
+  /* 文件类型令牌（每个主题可单独调，保证在各自背景上可读） */
+  --t-dir: #5b9bff;
+  --t-code: #7cc4ff;
+  --t-config: #ffb86c;
+  --t-doc: #a7b6c8;
+  --t-data: #6fd0c4;
+  --t-image: #7ee787;
+  --t-video: #ff7b9c;
+  --t-audio: #c9a2ff;
+  --t-model: #ff9f6e;
+  --t-archive: #e0b341;
+  --t-font: #a9e3d8;
+  --t-exe: #ff6b6b;
+  --t-other: #8b97a6;
+}
+
+/* ---------- 主题：night（默认） ---------- */
+
+:root,
+[data-theme="night"] {
   --bg: #0b0d10;
   --panel: #11151a;
   --panel-2: #141a21;
+  --panel-3: #171e26;
   --line: #1e242c;
   --line-soft: #171d24;
   --fg: #d7dee8;
@@ -9,10 +41,145 @@
   --fg-faint: #5c6673;
   --accent: #4c8dff;
   --accent-soft: rgba(76, 141, 255, 0.14);
+  --accent-line: rgba(76, 141, 255, 0.35);
+  --hover: #12171d;
+  --sel-bg: rgba(76, 141, 255, 0.14);
+  --sel-fg: #eaf1ff;
+  --sel-dim: #9fb6d8;
   --danger: #ff6b6b;
-  --row-h: 26px;
-  --mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
+  --scroll: #232b35;
+  --scroll-hover: #2f3946;
+  --shadow: 0 0 12px rgba(76, 141, 255, 0.45);
+  --ico-bg: 16%;
+  --ico-border: 34%;
 }
+
+/* ---------- 主题：slate（暖中性深色） ---------- */
+
+[data-theme="slate"] {
+  --bg: #16181b;
+  --panel: #1c1f23;
+  --panel-2: #202429;
+  --panel-3: #252a30;
+  --line: #2b3037;
+  --line-soft: #24282e;
+  --fg: #dfe3e8;
+  --fg-dim: #9aa3ad;
+  --fg-faint: #6b747e;
+  --accent: #e0a458;
+  --accent-soft: rgba(224, 164, 88, 0.16);
+  --accent-line: rgba(224, 164, 88, 0.38);
+  --hover: #202429;
+  --sel-bg: rgba(224, 164, 88, 0.16);
+  --sel-fg: #fff4e3;
+  --sel-dim: #d8b98a;
+  --danger: #ff7b72;
+  --scroll: #333941;
+  --scroll-hover: #414852;
+  --shadow: 0 0 12px rgba(224, 164, 88, 0.35);
+  --ico-bg: 14%;
+  --ico-border: 32%;
+
+  --t-dir: #e0a458;
+  --t-code: #8fc7e8;
+  --t-config: #d9a441;
+  --t-doc: #aab3bd;
+  --t-data: #7fc9b9;
+  --t-image: #93c47d;
+  --t-video: #e58f9c;
+  --t-audio: #bfa3d9;
+  --t-model: #e89b6c;
+  --t-archive: #d4b04a;
+  --t-font: #9fd0c5;
+  --t-exe: #e8736a;
+  --t-other: #9aa3ad;
+}
+
+/* ---------- 主题：paper（浅色） ---------- */
+
+[data-theme="paper"] {
+  --bg: #f4f2ed;
+  --panel: #fbfaf7;
+  --panel-2: #efece5;
+  --panel-3: #e9e5dc;
+  --line: #ddd8cf;
+  --line-soft: #e7e3da;
+  --fg: #26292e;
+  --fg-dim: #5f6670;
+  --fg-faint: #8d949d;
+  --accent: #2f6feb;
+  --accent-soft: rgba(47, 111, 235, 0.1);
+  --accent-line: rgba(47, 111, 235, 0.3);
+  --hover: #eeece6;
+  --sel-bg: rgba(47, 111, 235, 0.1);
+  --sel-fg: #12305e;
+  --sel-dim: #4b6a9c;
+  --danger: #cf222e;
+  --scroll: #d6d1c7;
+  --scroll-hover: #c4bfb3;
+  --shadow: 0 0 10px rgba(47, 111, 235, 0.25);
+  --ico-bg: 12%;
+  --ico-border: 30%;
+
+  --t-dir: #0969da;
+  --t-code: #1f6feb;
+  --t-config: #b35c00;
+  --t-doc: #57606a;
+  --t-data: #0f766e;
+  --t-image: #1a7f37;
+  --t-video: #bf3989;
+  --t-audio: #8250df;
+  --t-model: #bc4c00;
+  --t-archive: #9a6700;
+  --t-font: #0f766e;
+  --t-exe: #cf222e;
+  --t-other: #6e7781;
+}
+
+/* ---------- 主题：nord ---------- */
+
+[data-theme="nord"] {
+  --bg: #2e3440;
+  --panel: #353c4a;
+  --panel-2: #3b4252;
+  --panel-3: #434c5e;
+  --line: #434c5e;
+  --line-soft: #3b4252;
+  --fg: #e5e9f0;
+  --fg-dim: #a9b3c4;
+  --fg-faint: #7b88a1;
+  --accent: #88c0d0;
+  --accent-soft: rgba(136, 192, 208, 0.16);
+  --accent-line: rgba(136, 192, 208, 0.38);
+  --hover: #3b4252;
+  --sel-bg: rgba(136, 192, 208, 0.18);
+  --sel-fg: #eceff4;
+  --sel-dim: #b6ccd6;
+  --danger: #bf616a;
+  --scroll: #434c5e;
+  --scroll-hover: #4c566a;
+  --shadow: 0 0 12px rgba(136, 192, 208, 0.3);
+  --ico-bg: 15%;
+  --ico-border: 33%;
+
+  --t-dir: #81a1c1;
+  --t-code: #88c0d0;
+  --t-config: #ebcb8b;
+  --t-doc: #d8dee9;
+  --t-data: #8fbcbb;
+  --t-image: #a3be8c;
+  --t-video: #bf616a;
+  --t-audio: #b48ead;
+  --t-model: #d08770;
+  --t-archive: #ebcb8b;
+  --t-font: #8fbcbb;
+  --t-exe: #bf616a;
+  --t-other: #7b88a1;
+}
+
+/* ============================================================
+   组件层：只用令牌
+   ============================================================ */
 
 * {
   box-sizing: border-box;
@@ -28,7 +195,7 @@ body {
 body {
   background: var(--bg);
   color: var(--fg);
-  font: 13px/1.45 "Segoe UI Variable Text", "Microsoft YaHei UI", system-ui, sans-serif;
+  font: 13px/1.45 var(--sans);
   -webkit-font-smoothing: antialiased;
   user-select: none;
 }
@@ -62,8 +229,8 @@ body {
   width: 12px;
   height: 12px;
   border-radius: 3px;
-  background: linear-gradient(135deg, #4c8dff, #8b5cf6);
-  box-shadow: 0 0 12px rgba(76, 141, 255, 0.45);
+  background: linear-gradient(135deg, var(--accent), var(--t-audio));
+  box-shadow: var(--shadow);
 }
 
 .brand-tag {
@@ -83,7 +250,7 @@ body {
   align-items: center;
   gap: 8px;
   padding: 6px 8px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   color: var(--fg-dim);
   cursor: default;
   white-space: nowrap;
@@ -113,9 +280,50 @@ body {
   border-top: 1px solid var(--line-soft);
   font: 11px var(--mono);
   color: var(--fg-faint);
+  display: grid;
+  gap: 8px;
+}
+
+.sidebar-foot .path {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.themes {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.theme-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  padding: 0;
+  cursor: default;
+  position: relative;
+  overflow: hidden;
+}
+
+.theme-dot::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  background: var(--dot);
+}
+
+.theme-dot.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent-soft) inset;
+}
+
+.theme-name {
+  margin-left: auto;
+  font: 10.5px var(--mono);
+  color: var(--fg-faint);
 }
 
 /* ---------- 工作区 ---------- */
@@ -179,7 +387,7 @@ body {
 }
 
 .tab-close:hover {
-  background: #2a323c;
+  background: var(--panel-3);
   color: var(--fg);
 }
 
@@ -203,6 +411,7 @@ body {
   grid-template-columns: 1fr;
   min-height: 0;
   min-width: 0;
+  overflow: hidden;
 }
 
 .panes.split {
@@ -217,54 +426,12 @@ body {
   border-right: 1px solid var(--line);
 }
 
-.colhead {
-  display: grid;
-  grid-template-columns: 20px 1fr 148px 92px;
-  gap: 8px;
-  align-items: center;
-  padding: 0 10px;
-  height: 24px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--line-soft);
-  font: 11px var(--mono);
-  color: var(--fg-faint);
-}
-
-.colhead button {
-  border: 0;
-  background: transparent;
-  padding: 0;
-  font: inherit;
-  color: inherit;
-  text-align: left;
-  cursor: default;
-}
-
-.colhead button[data-sort="mtime"],
-.colhead button[data-sort="size"] {
-  text-align: right;
-}
-
-.colhead button:hover {
-  color: var(--fg);
-}
-
-.colhead button.active {
-  color: var(--accent);
-}
-
-.empty {
-  padding: 28px 12px;
-  color: var(--fg-faint);
-  font-size: 12.5px;
-}
-
 .pane:last-child {
   border-right: 0;
 }
 
 .pane.focused .pane-head {
-  background: #12171d;
+  background: var(--panel-2);
 }
 
 .pane-head {
@@ -325,17 +492,53 @@ body {
   color: var(--fg-dim);
   min-width: 26px;
   height: 24px;
-  border-radius: 6px;
+  border-radius: var(--radius);
   cursor: default;
   font-size: 12px;
 }
 
 .btn:hover {
   color: var(--fg);
-  border-color: #2b3440;
+  border-color: var(--accent-line);
 }
 
-/* ---------- 列表 ---------- */
+/* ---------- 列头与列表 ---------- */
+
+.colhead {
+  display: grid;
+  grid-template-columns: 22px 1fr 148px 92px;
+  gap: 8px;
+  align-items: center;
+  padding: 0 10px;
+  height: 24px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line-soft);
+  font: 11px var(--mono);
+  color: var(--fg-faint);
+}
+
+.colhead button {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: default;
+}
+
+.colhead button[data-sort="mtime"],
+.colhead button[data-sort="size"] {
+  text-align: right;
+}
+
+.colhead button:hover {
+  color: var(--fg);
+}
+
+.colhead button.active {
+  color: var(--accent);
+}
 
 .list {
   position: relative;
@@ -359,7 +562,7 @@ body {
 
 .row {
   display: grid;
-  grid-template-columns: 20px 1fr 148px 92px;
+  grid-template-columns: 22px 1fr 148px 92px;
   align-items: center;
   gap: 8px;
   height: var(--row-h);
@@ -370,12 +573,12 @@ body {
 }
 
 .row:hover {
-  background: #12171d;
+  background: var(--hover);
 }
 
 .row.selected {
-  background: var(--accent-soft);
-  color: #eaf1ff;
+  background: var(--sel-bg);
+  color: var(--sel-fg);
 }
 
 .row.hidden-entry {
@@ -397,27 +600,48 @@ body {
 
 .row.selected .mtime,
 .row.selected .size {
-  color: #9fb6d8;
+  color: var(--sel-dim);
 }
 
+/* ---------- 文件类型徽标 ---------- */
+
 .ico {
-  width: 14px;
-  height: 14px;
-  border-radius: 3px;
-  opacity: 0.9;
+  --tint: var(--t-other);
+  width: 20px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  font: 600 7.5px/1 var(--mono);
+  letter-spacing: 0.2px;
+  color: var(--tint);
+  background: var(--panel-3);
+  background: color-mix(in srgb, var(--tint) var(--ico-bg), transparent);
+  border: 1px solid color-mix(in srgb, var(--tint) var(--ico-border), transparent);
+  overflow: hidden;
 }
 
 .ico.dir {
-  background: linear-gradient(180deg, #5b9bff, #3f6fd8);
+  --tint: var(--t-dir);
+  position: relative;
+  font: inherit;
 }
 
-.ico.file {
-  background: #39424e;
-  border: 1px solid #4a5563;
+.ico.dir::before {
+  content: "";
+  width: 12px;
+  height: 9px;
+  background: currentColor;
+  opacity: 0.92;
+  border-radius: 1px;
+  clip-path: polygon(0 24%, 38% 24%, 47% 8%, 100% 8%, 100% 100%, 0 100%);
 }
 
-.ico.symlink {
-  background: #7c5cff;
+.empty {
+  padding: 28px 12px;
+  color: var(--fg-faint);
+  font-size: 12.5px;
 }
 
 .pane-foot {
@@ -460,6 +684,8 @@ body {
   color: var(--fg-faint);
   min-width: 0;
   overflow: hidden;
+  position: relative;
+  z-index: 1;
 }
 
 .statusbar > span {
@@ -476,22 +702,17 @@ body {
   flex: 1;
 }
 
-.statusbar b {
-  color: var(--fg-dim);
-  font-weight: 500;
-}
-
 ::-webkit-scrollbar {
   width: 10px;
   height: 10px;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #232b35;
+  background: var(--scroll);
   border-radius: 6px;
   border: 2px solid var(--bg);
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #2f3946;
+  background: var(--scroll-hover);
 }
