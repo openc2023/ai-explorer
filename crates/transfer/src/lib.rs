@@ -988,6 +988,12 @@ impl Engine {
             let events = tx.clone();
             let result = (|| {
                 if spec_copy.src.is_file() {
+                    // 同卷且目标不存在：直接用 rename，零拷贝、零哈希。
+                    if !spec_copy.force_two_phase && !spec_copy.dst.exists() {
+                        if fs::rename(&spec_copy.src, &spec_copy.dst).is_ok() {
+                            return Ok::<Vec<String>, String>(Vec::new());
+                        }
+                    }
                     let total = fs::metadata(&spec_copy.src).ok().map(|m| m.len());
                     move_file_once(&spec_copy.src, &spec_copy.dst, true, cancel, &job_control, |done| {
                         let _ = events.send(Event::Progress { id, done, total });

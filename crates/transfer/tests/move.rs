@@ -309,3 +309,39 @@ fn file_move_through_engine_is_verified() {
     assert_eq!(fs::read(&dst).unwrap(), b"payload");
     let _ = fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn same_volume_file_move_uses_rename_fast_path() {
+    let dir = scratch("fastrename");
+    let src = dir.join("a.bin");
+    fs::write(&src, b"fast").unwrap();
+    let dst = dir.join("moved.bin");
+
+    let engine = transfer::Engine::new(Arc::new(Scheduler::new(Config::default())));
+    let t = engine
+        .start_move(MoveSpec {
+            src: src.clone(),
+            dst: dst.clone(),
+            verify: true,
+            force_two_phase: false,
+        })
+        .expect("start");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if Instant::now() > deadline {
+            panic!("同卷移动超时");
+        }
+        match t.events.recv_timeout(Duration::from_millis(100)) {
+            Ok(transfer::Event::Done { .. }) => break,
+            Ok(transfer::Event::Failed { error, .. }) => panic!("失败：{error}"),
+            Ok(_) => {}
+            Err(_) => {}
+        }
+    }
+
+    assert!(!src.exists());
+    assert_eq!(fs::read(&dst).unwrap(), b"fast");
+    let _ = fs::remove_dir_all(&dir);
+}
