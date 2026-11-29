@@ -18,6 +18,7 @@
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 进程模型、文件系统抽象、IPC 契约、超时/取消/离线状态机、崩溃恢复 |
 | [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md) | 可实测的验收门槛与故障注入测试（性能数字、断网、损坏文件、插件崩溃、kill -9） |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | M0–M7 分阶段计划，Windows 优先，Linux 后置 |
+| [`docs/adr/0001-ai-is-optional.md`](docs/adr/0001-ai-is-optional.md) | 决策记录：AI 为可选增强层（R1–R6 规则、边界清单、反例、CI 验证） |
 
 ## 目录结构（规划）
 
@@ -41,7 +42,7 @@ ai-explorer/
 
 - **UI 主进程不碰磁盘。** 前端通过异步 IPC 调核心；核心再把重活丢给独立 worker。UI 线程里没有阻塞式文件操作。
 - **Tauri 不等于天然省内存。** 系统 WebView 只省下打包体积，前端资源、缓存、DOM 规模仍要严格约束（上限见验收文档）。
-- **先做成没有 AI 也足够好的文件管理器。** AI、MCP、命令行是叠加层，可整体关闭且不留下功能空洞。
+- **先做成没有 AI 也足够好的文件管理器。** AI、MCP、命令行是叠加层：默认关、编译期可裁剪、UI 懒加载，**整体删掉两个 crate 也能编译运行**（删除测试）。AI 只能调用 core 的公开 API，不能直连文件系统内部实现，也不能绕过超时与权限。
 
 ## 环境准备（尚未安装）
 
