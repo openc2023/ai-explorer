@@ -1928,140 +1928,417 @@
     return row;
   }
 
-  function buildSettingsPanel() {
+  // ---------------- 设置页 ----------------
+  // 左侧分组导航 + 右侧内容；外观类即时生效存 localStorage，行为/系统类存后端 prefs.json。
+
+  async function apiSettings() {
+    if (!isDesktop)
+      return {
+        version: "0.1.0", hotkey: "Ctrl+Alt+E", hotkeyActive: false, hotkeyError: "浏览器预览模式没有全局热键",
+        mftLive: true, portable: false, configDir: "%APPDATA%\\AIExplorer", cacheDir: "%LOCALAPPDATA%\\AIExplorer",
+        elevated: false, exe: "ai-explorer-desktop.exe",
+      };
+    return invoke("settings_get");
+  }
+
+  function settingsSection(card, nav, id, title) {
+    const sec = document.createElement("section");
+    sec.className = "settings-sec";
+    sec.id = `set-${id}`;
+    const h = document.createElement("h3");
+    h.textContent = title;
+    sec.appendChild(h);
+    card.appendChild(sec);
+    const link = document.createElement("button");
+    link.className = "settings-nav-item";
+    link.textContent = title;
+    link.addEventListener("click", () => {
+      sec.scrollIntoView({ block: "start", behavior: "smooth" });
+      for (const x of nav.children) x.classList.toggle("active", x === link);
+    });
+    nav.appendChild(link);
+    return sec;
+  }
+
+  function settingsLine(label, ...nodes) {
+    const row = document.createElement("div");
+    row.className = "settings-row";
+    const name = document.createElement("span");
+    name.textContent = label;
+    const val = document.createElement("div");
+    val.className = "settings-val";
+    val.append(...nodes);
+    row.append(name, val);
+    return row;
+  }
+
+  function settingsNote(text) {
+    const el = document.createElement("div");
+    el.className = "settings-note";
+    el.textContent = text;
+    return el;
+  }
+
+  function settingsBtn(label, onClick) {
+    const b = document.createElement("button");
+    b.className = "btn-ghost";
+    b.textContent = label;
+    b.addEventListener("click", onClick);
+    return b;
+  }
+
+  function settingsToggle(on, onChange) {
+    const b = document.createElement("button");
+    b.className = "switch" + (on ? " on" : "");
+    b.setAttribute("role", "switch");
+    b.setAttribute("aria-checked", on ? "true" : "false");
+    b.addEventListener("click", () => {
+      const next = !b.classList.contains("on");
+      b.classList.toggle("on", next);
+      b.setAttribute("aria-checked", next ? "true" : "false");
+      onChange(next);
+    });
+    return b;
+  }
+
+  function codeText(text) {
+    const c = document.createElement("code");
+    c.className = "settings-code";
+    c.textContent = text;
+    c.title = text;
+    return c;
+  }
+
+  // 按下组合键即录入：Ctrl/Alt/Shift/Win + 字母/数字/F1–F24/空格。
+  function hotkeyRecorder(value, onDone) {
+    const input = document.createElement("input");
+    input.className = "settings-input mono";
+    input.readOnly = true;
+    input.value = value || "（已关闭）";
+    input.title = "点击后按下组合键";
+    input.addEventListener("focus", () => {
+      input.dataset.prev = input.value;
+      input.value = "按下组合键…";
+    });
+    input.addEventListener("blur", () => {
+      if (input.value === "按下组合键…") input.value = input.dataset.prev || "";
+    });
+    input.addEventListener("keydown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        input.blur();
+        return;
+      }
+      const mods = [];
+      if (e.ctrlKey) mods.push("Ctrl");
+      if (e.altKey) mods.push("Alt");
+      if (e.shiftKey) mods.push("Shift");
+      if (e.metaKey) mods.push("Win");
+      let key = "";
+      if (/^Key[A-Z]$/.test(e.code)) key = e.code.slice(3);
+      else if (/^Digit[0-9]$/.test(e.code)) key = e.code.slice(5);
+      else if (/^F([1-9]|1[0-9]|2[0-4])$/.test(e.key)) key = e.key;
+      else if (e.code === "Space") key = "Space";
+      else if (e.code === "Backquote") key = "`";
+      if (!key || !mods.length) return; // 等待完整组合
+      const spec = [...mods, key].join("+");
+      input.value = spec;
+      input.dataset.prev = spec;
+      input.blur();
+      onDone(spec);
+    });
+    return input;
+  }
+
+  async function buildSettingsPanel() {
     const card = $("#settings-card");
     if (!card) return;
     card.innerHTML = "";
+    card.classList.add("settings-wide");
 
-    const title = document.createElement("h2");
-    title.textContent = "外观与尺寸";
-    card.appendChild(title);
+    const head = document.createElement("div");
+    head.className = "settings-head";
+    head.innerHTML = '<span class="settings-title">设置</span><span class="settings-sub">Ctrl+, 打开 · Esc 关闭 · 修改即时生效</span>';
+    const close = document.createElement("button");
+    close.className = "preview-close";
+    close.textContent = "×";
+    close.title = "关闭 (Esc)";
+    close.addEventListener("click", closeSettings);
+    head.appendChild(close);
 
+    const nav = document.createElement("nav");
+    nav.className = "settings-nav";
+    const content = document.createElement("div");
+    content.className = "settings-content";
+    card.append(head, nav, content);
+
+    let info;
+    try {
+      info = await apiSettings();
+    } catch (err) {
+      info = null;
+      content.appendChild(settingsNote(`读取设置失败：${err && err.message ? err.message : err}`));
+    }
+
+    // ---- 外观 ----
+    {
+      const sec = settingsSection(content, nav, "look", "外观");
+      const card = sec; // 复用原有外观行代码（它们 appendChild 到 card）
     const sizePresets = { s: [11, 10, 6], m: [12, 11, 7], l: [13, 12, 8], xl: [14, 13, 9] };
-    const iconPresets = { s: [16, 12, 6], m: [18, 14, 7], l: [22, 16, 8] };
-    const sizeKey =
-      Object.keys(sizePresets).find((k) => sizePresets[k][0] === settings.nameSize) || "m";
-    const iconKey =
-      Object.keys(iconPresets).find((k) => iconPresets[k][0] === settings.iconW) || "m";
+      const iconPresets = { s: [16, 12, 6], m: [18, 14, 7], l: [22, 16, 8] };
+      const sizeKey =
+        Object.keys(sizePresets).find((k) => sizePresets[k][0] === settings.nameSize) || "m";
+      const iconKey =
+        Object.keys(iconPresets).find((k) => iconPresets[k][0] === settings.iconW) || "m";
 
-    card.appendChild(
-      settingsRow("字体", [["mono", "等宽"], ["sans", "无衬线"]], settings.font, (v) => {
-        settings.font = v;
-        applySettings();
-        saveSettings();
-      })
-    );
-
-    card.appendChild(
-      settingsRow(
-        "字号",
-        [["s", "小"], ["m", "中"], ["l", "大"], ["xl", "特大"]],
-        sizeKey,
-        (v) => {
-          const [n, meta, iconFont] = sizePresets[v];
-          settings.nameSize = n;
-          settings.metaSize = meta;
-          settings.iconFont = iconFont;
+      card.appendChild(
+        settingsRow("字体", [["mono", "等宽"], ["sans", "无衬线"]], settings.font, (v) => {
+          settings.font = v;
           applySettings();
           saveSettings();
-        }
-      )
-    );
+        })
+      );
 
-    card.appendChild(
-      settingsRow("行高", [["22", "紧凑"], ["24", "标准"], ["28", "宽松"]], settings.rowH, (v) => {
-        settings.rowH = Number(v);
-        applySettings();
-        saveSettings();
-      })
-    );
+      card.appendChild(
+        settingsRow(
+          "字号",
+          [["s", "小"], ["m", "中"], ["l", "大"], ["xl", "特大"]],
+          sizeKey,
+          (v) => {
+            const [n, meta, iconFont] = sizePresets[v];
+            settings.nameSize = n;
+            settings.metaSize = meta;
+            settings.iconFont = iconFont;
+            applySettings();
+            saveSettings();
+          }
+        )
+      );
 
-    card.appendChild(
-      settingsRow(
-        "图标",
-        [["s", "小"], ["m", "中"], ["l", "大"]],
-        iconKey,
-        (v) => {
-          const [w, h, font] = iconPresets[v];
-          settings.iconW = w;
-          settings.iconH = h;
-          settings.iconFont = font;
+      card.appendChild(
+        settingsRow("行高", [["22", "紧凑"], ["24", "标准"], ["28", "宽松"]], settings.rowH, (v) => {
+          settings.rowH = Number(v);
           applySettings();
           saveSettings();
-        }
-      )
-    );
+        })
+      );
 
-    card.appendChild(
-      settingsRow(
-        "侧栏宽度",
-        [["200", "窄"], ["220", "标准"], ["260", "宽"], ["300", "更宽"]],
-        String(settings.sidebarW),
-        (v) => {
-          settings.sidebarW = Number(v);
-          applySettings();
-          saveSettings();
-        }
-      )
-    );
+      card.appendChild(
+        settingsRow(
+          "图标",
+          [["s", "小"], ["m", "中"], ["l", "大"]],
+          iconKey,
+          (v) => {
+            const [w, h, font] = iconPresets[v];
+            settings.iconW = w;
+            settings.iconH = h;
+            settings.iconFont = font;
+            applySettings();
+            saveSettings();
+          }
+        )
+      );
 
+      card.appendChild(
+        settingsRow(
+          "侧栏宽度",
+          [["200", "窄"], ["220", "标准"], ["260", "宽"], ["300", "更宽"]],
+          String(settings.sidebarW),
+          (v) => {
+            settings.sidebarW = Number(v);
+            applySettings();
+            saveSettings();
+          }
+        )
+      );
+
+      card.appendChild(
+        settingsRow(
+          "主题",
+          THEMES.map((t) => [t.id, t.name]),
+          currentTheme(),
+          (v) => applyTheme(v)
+        )
+      );
+
+    }
+
+    // ---- 文件操作 ----
+    {
+      const sec = settingsSection(content, nav, "files", "文件操作");
+      const card = sec;
     card.appendChild(
-      settingsRow(
-        "拖入冲突",
-        [
-          ["ask", "询问（暂按重命名）"],
-          ["overwrite", "覆盖"],
-          ["skip", "跳过"],
-          ["rename", "重命名"],
-        ],
-        state.prefs.dropPolicy || "rename",
-        async (v) => {
-          state.prefs.dropPolicy = v;
-          if (isDesktop) {
+        settingsRow(
+          "视图",
+          [["list", "列表"], ["miller", "多列"]],
+          state.view,
+          (v) => {
+            state.view = v;
             try {
-              await invoke("set_drop_policy", { policy: v });
-            } catch (err) {
-              flash(`保存拖入策略失败：${err && err.message ? err.message : err}`);
+              localStorage.setItem(VIEW_KEY, v);
+            } catch {
+              /* ignore */
+            }
+            renderAll();
+          }
+        )
+      );
+
+    card.appendChild(
+        settingsRow(
+          "拖入冲突",
+          [
+            ["ask", "询问（暂按重命名）"],
+            ["overwrite", "覆盖"],
+            ["skip", "跳过"],
+            ["rename", "重命名"],
+          ],
+          state.prefs.dropPolicy || "rename",
+          async (v) => {
+            state.prefs.dropPolicy = v;
+            if (isDesktop) {
+              try {
+                await invoke("set_drop_policy", { policy: v });
+              } catch (err) {
+                flash(`保存拖入策略失败：${err && err.message ? err.message : err}`);
+              }
             }
           }
-        }
-      )
-    );
+        )
+      );
 
-    card.appendChild(
-      settingsRow(
-        "主题",
-        THEMES.map((t) => [t.id, t.name]),
-        currentTheme(),
-        (v) => applyTheme(v)
-      )
-    );
+      sec.appendChild(
+        settingsLine(
+          "隐藏文件",
+          settingsToggle(state.showHidden, () => toggleHidden()),
+          settingsNote("Ctrl+H")
+        )
+      );
+      sec.appendChild(
+        settingsLine(
+          "删除",
+          settingsNote("Delete 进系统回收站（可在资源管理器还原）· Shift+Delete 永久删除前确认 · Ctrl+Z 撤销上一步")
+        )
+      );
+    }
 
-    card.appendChild(
-      settingsRow(
-        "视图",
-        [["list", "列表"], ["miller", "多列"]],
-        state.view,
-        (v) => {
-          state.view = v;
-          try {
-            localStorage.setItem(VIEW_KEY, v);
-          } catch {
-            /* ignore */
+    // ---- 搜索 ----
+    {
+      const sec = settingsSection(content, nav, "search", "搜索");
+      const status = settingsNote("读取中…");
+      sec.appendChild(settingsLine("全盘索引", status));
+      apiMftStatus()
+        .then((st) => {
+          if (!st.drives.length) {
+            status.textContent = `尚未建立 · 可用本地盘 ${st.available.join(" ") || "无"}`;
+            return;
           }
-          renderAll();
-        }
-      )
-    );
+          const n = st.drives.reduce((a, d) => a + d.count, 0);
+          const synced = Math.min(...st.drives.map((d) => d.syncedAtMs || d.builtAtMs));
+          status.textContent = `${st.drives.map((d) => d.root.replace("\\", "")).join(" ")} · ${n.toLocaleString()} 项 · 上次同步 ${fmtAge(synced)}`;
+        })
+        .catch((err) => (status.textContent = `不可用：${err && err.message ? err.message : err}`));
+      sec.appendChild(
+        settingsLine(
+          "",
+          settingsBtn("同步离线改动", () => { closeSettings(); openSearch(activePath(), "all"); buildMft("sync"); }),
+          settingsBtn("完全重建", () => { closeSettings(); openSearch(activePath(), "all"); buildMft("full"); })
+        )
+      );
+      sec.appendChild(
+        settingsLine(
+          "实时跟踪",
+          settingsToggle(info ? info.mftLive : true, async (on) => {
+            if (!isDesktop) return;
+            try {
+              await invoke("settings_set_mft_live", { on });
+              flash(on ? "全盘索引实时跟踪已开启" : "已关闭实时跟踪（改用“同步”更新）");
+            } catch (err) {
+              flash(`保存失败：${err && err.message ? err.message : err}`);
+            }
+          }),
+          settingsNote("监视已索引的盘，新建/改名/删除 1 秒内进索引；普通权限即可")
+        )
+      );
+      sec.appendChild(
+        settingsNote("同步与建立需要一次管理员授权（UAC）：只读 NTFS 主文件表和 USN 日志，主程序始终普通权限运行。")
+      );
+    }
 
-    const foot = document.createElement("div");
-    foot.className = "settings-foot";
-    const done = document.createElement("button");
-    done.className = "btn";
-    done.textContent = "完成";
-    done.addEventListener("click", closeSettings);
-    foot.appendChild(done);
-    card.appendChild(foot);
+    // ---- 系统集成 ----
+    {
+      const sec = settingsSection(content, nav, "system", "系统集成");
+      const hkState = settingsNote("");
+      const showHk = (st) => {
+        if (!st) return;
+        hkState.className = "settings-note" + (st.hotkeyError ? " bad" : "");
+        hkState.textContent = st.hotkeyError
+          ? st.hotkeyError
+          : st.hotkeyActive
+            ? `已生效：在任何程序中按 ${st.hotkey} 唤出本窗口`
+            : "已关闭";
+      };
+      const setHk = async (spec) => {
+        if (!isDesktop) {
+          flash("浏览器预览模式没有全局热键");
+          return;
+        }
+        try {
+          const st = await invoke("settings_set_hotkey", { spec });
+          showHk(st);
+          if (!st.hotkeyError) flash(spec ? `全局热键已改为 ${spec}` : "全局热键已关闭");
+        } catch (err) {
+          hkState.className = "settings-note bad";
+          hkState.textContent = err && err.message ? err.message : String(err);
+        }
+      };
+      const rec = hotkeyRecorder(info ? info.hotkey : "Ctrl+Alt+E", setHk);
+      sec.appendChild(
+        settingsLine(
+          "全局热键",
+          rec,
+          settingsBtn("恢复默认", () => { rec.value = "Ctrl+Alt+E"; setHk("Ctrl+Alt+E"); }),
+          settingsBtn("关闭", () => { rec.value = "（已关闭）"; setHk(""); })
+        )
+      );
+      sec.appendChild(settingsLine("", hkState));
+      showHk(info);
+      sec.appendChild(
+        settingsLine(
+          "右键菜单",
+          settingsNote("右键 → “更多选项（系统菜单）”，或 Shift+右键直达；系统菜单在隔离子进程中运行，第三方扩展崩溃不影响本窗口")
+        )
+      );
+      sec.appendChild(settingsLine("命令面板", settingsNote("Ctrl+K / Ctrl+Shift+P：命令、收藏、最近、直接输入路径")));
+    }
+
+    // ---- 关于 ----
+    {
+      const sec = settingsSection(content, nav, "about", "关于");
+      if (info) {
+        sec.appendChild(settingsLine("版本", codeText(`AI Explorer ${info.version}`)));
+        sec.appendChild(
+          settingsLine(
+            "运行模式",
+            settingsNote(
+              `${info.portable ? "便携模式（数据在程序旁 data\\）" : "安装模式（数据在用户目录）"} · ${info.elevated ? "管理员" : "普通权限"}`
+            )
+          )
+        );
+        sec.appendChild(
+          settingsLine("配置目录", codeText(info.configDir), settingsBtn("打开", () => isDesktop && invoke("open_data_dir", { which: "config" }).catch(() => {})))
+        );
+        sec.appendChild(
+          settingsLine("缓存目录", codeText(info.cacheDir), settingsBtn("打开", () => isDesktop && invoke("open_data_dir", { which: "cache" }).catch(() => {})))
+        );
+        sec.appendChild(settingsLine("程序", codeText(info.exe)));
+        sec.appendChild(
+          settingsNote("在程序同目录放一个名为 portable 的空文件即切换为便携模式（下次启动生效），所有数据随程序文件夹走。")
+        );
+      }
+    }
+    if (nav.firstChild) nav.firstChild.classList.add("active");
   }
 
   function openSettings() {

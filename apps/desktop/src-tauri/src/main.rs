@@ -122,6 +122,8 @@ struct AppState {
     watched_dirs: Arc<Mutex<Vec<String>>>,
     /// 全盘秒搜（MFT）索引，按盘符；首次使用时从磁盘缓存懒加载。
     mft: Arc<MftState>,
+    /// 当前注册的全局热键（丢弃即注销）与最近一次注册错误。
+    hotkey: Mutex<(Option<shell::hotkey::HotkeyHandle>, Option<String>)>,
 }
 
 
@@ -211,20 +213,35 @@ where
     .map_err(|e| e.to_string())?
 }
 
+/// 便携模式：exe 同目录存在 `portable` 或 `portable.txt` 时，所有数据放在 exe 旁的 `data\`，
+/// 不写 %APPDATA% / %LOCALAPPDATA%，拷走整个文件夹即可换机使用。
+fn portable_root() -> Option<PathBuf> {
+    static ROOT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        let exe = std::env::current_exe().ok()?;
+        let dir = exe.parent()?;
+        (dir.join("portable").exists() || dir.join("portable.txt").exists())
+            .then(|| dir.join("data"))
+    })
+    .clone()
+}
+
+/// 配置类数据（收藏、历史、插件）。
+fn roaming_dir() -> PathBuf {
+    portable_root().map(|r| r.join("config")).unwrap_or_else(|| {
+        std::env::var("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| std::env::temp_dir())
+            .join("AIExplorer")
+    })
+}
+
 fn plugin_root() -> PathBuf {
-    std::env::var("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| std::env::temp_dir())
-        .join("AIExplorer")
-        .join("plugins")
+    roaming_dir().join("plugins")
 }
 
 fn prefs_path() -> PathBuf {
-    std::env::var("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| std::env::temp_dir())
-        .join("AIExplorer")
-        .join("prefs.json")
+    roaming_dir().join("prefs.json")
 }
 
 fn plugin_scope() -> PathBuf {
@@ -531,10 +548,7 @@ async fn move_path(
 
 /// 私有回收区根目录（不依赖系统回收站，见 crates/ops/src/quarantine.rs 的说明）。
 fn quarantine() -> Quarantine {
-    let base = std::env::var("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| std::env::temp_dir());
-    Quarantine::new(base.join("AIExplorer").join("quarantine"))
+    Quarantine::new(app_local_dir().join("quarantine"))
 }
 
 #[derive(Serialize)]
@@ -1027,6 +1041,8 @@ struct MftState {
     watch: Option<Arc<watch::WatchService>>,
     /// 在线增量累计应用的变化数（界面显示用）。
     live_applied: AtomicU64,
+    /// 设置页开关：关闭时丢弃监视事件（索引只靠“同步”更新）。
+    live_enabled: std::sync::atomic::AtomicBool,
 }
 
 impl MftState {
@@ -1038,6 +1054,7 @@ impl MftState {
             live_started: std::sync::Once::new(),
             watch,
             live_applied: AtomicU64::new(0),
+            live_enabled: std::sync::atomic::AtomicBool::new(true),
         }
     }
 }
@@ -1167,6 +1184,10 @@ fn mft_live_loop(m: Arc<MftState>, rx: std::sync::mpsc::Receiver<watch::Change>)
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
         }
+        if !m.live_enabled.load(Ordering::Relaxed) {
+            changed.clear();
+            removed.clear();
+        }
         if (!changed.is_empty() || !removed.is_empty())
             && last_flush.elapsed() >= Duration::from_secs(1)
         {
@@ -1259,7 +1280,7 @@ fn mft_status_of(m: &Arc<MftState>) -> Result<MftStatusDto, String> {
     Ok(MftStatusDto {
         elevated: mft::is_elevated(),
         building: m.building.load(Ordering::Acquire),
-        live: m.watch.is_some(),
+        live: m.watch.is_some() && m.live_enabled.load(Ordering::Relaxed),
         live_applied: m.live_applied.load(Ordering::Relaxed),
         drives,
         available: ntfs_drives().into_iter().map(|c| format!("{c}:")).collect(),
@@ -1417,6 +1438,131 @@ fn mft_search(
         elapsed_ms: t.elapsed().as_millis() as u64,
         indexed,
     })
+}
+
+// ---------------- 设置 ----------------
+
+/// 注册（或替换）全局热键：先注销旧的，再注册新的；失败记录原因供设置页显示。
+fn apply_hotkey(state: &AppState, app: &tauri::AppHandle, spec: &str) -> Option<String> {
+    use tauri::Manager;
+    let mut slot = match state.hotkey.lock() {
+        Ok(g) => g,
+        Err(e) => return Some(e.to_string()),
+    };
+    slot.0 = None; // 先注销，才能重新注册同一组合
+    let spec = spec.trim();
+    if spec.is_empty() || spec.eq_ignore_ascii_case("off") {
+        slot.1 = None;
+        return None;
+    }
+    let Some(w) = app.get_webview_window("main") else {
+        slot.1 = Some("主窗口不存在".into());
+        return slot.1.clone();
+    };
+    let summon = Box::new(move || {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    });
+    match shell::hotkey::register(spec, summon) {
+        Ok(h) => {
+            slot.0 = Some(h);
+            slot.1 = None;
+        }
+        Err(e) => slot.1 = Some(e.to_string()),
+    }
+    slot.1.clone()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsDto {
+    version: String,
+    hotkey: String,
+    hotkey_active: bool,
+    hotkey_error: Option<String>,
+    mft_live: bool,
+    portable: bool,
+    config_dir: String,
+    cache_dir: String,
+    elevated: bool,
+    exe: String,
+}
+
+fn settings_of(state: &AppState) -> Result<SettingsDto, String> {
+    let (hotkey, mft_live) = {
+        let p = state.prefs.lock().map_err(|e| e.to_string())?;
+        (p.data().hotkey.clone(), p.data().mft_live)
+    };
+    let (active, err) = state
+        .hotkey
+        .lock()
+        .map(|g| (g.0.is_some(), g.1.clone()))
+        .unwrap_or((false, None));
+    Ok(SettingsDto {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        hotkey,
+        hotkey_active: active,
+        hotkey_error: err,
+        mft_live,
+        portable: portable_root().is_some(),
+        config_dir: roaming_dir().display().to_string(),
+        cache_dir: app_local_dir().display().to_string(),
+        elevated: mft::is_elevated(),
+        exe: std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
+    })
+}
+
+#[tauri::command(async)]
+fn settings_get(state: State<'_, AppState>) -> Result<SettingsDto, String> {
+    settings_of(&state)
+}
+
+/// 修改全局热键：立即重新注册；组合被占用时保留设置并返回错误说明。
+#[tauri::command(async)]
+fn settings_set_hotkey(
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+    spec: String,
+) -> Result<SettingsDto, String> {
+    let spec = spec.trim().to_string();
+    if !spec.is_empty()
+        && !spec.eq_ignore_ascii_case("off")
+        && shell::hotkey::parse(&spec).is_none()
+    {
+        return Err(format!("无法识别的热键：{spec}（需要修饰键，如 Ctrl+Alt+E、Win+Shift+F）"));
+    }
+    {
+        let mut p = state.prefs.lock().map_err(|e| e.to_string())?;
+        if p.set_hotkey(&spec) {
+            p.save()?;
+        }
+    }
+    apply_hotkey(&state, &app, &spec);
+    settings_of(&state)
+}
+
+#[tauri::command(async)]
+fn settings_set_mft_live(state: State<'_, AppState>, on: bool) -> Result<SettingsDto, String> {
+    {
+        let mut p = state.prefs.lock().map_err(|e| e.to_string())?;
+        if p.set_mft_live(on) {
+            p.save()?;
+        }
+    }
+    state.mft.live_enabled.store(on, Ordering::Relaxed);
+    if on {
+        mft_start_live(&state.mft);
+    }
+    settings_of(&state)
+}
+
+/// 在资源管理器中打开数据目录（config / cache）。
+#[tauri::command(async)]
+fn open_data_dir(which: String) -> Result<(), String> {
+    let dir = if which == "cache" { app_local_dir() } else { roaming_dir() };
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    shell::open_path(&dir).map_err(|e| e.to_string())
 }
 
 /// 系统右键菜单（资源管理器同款，含第三方扩展）。在隔离子进程里弹出，扩展崩溃/挂死不影响主窗口。
@@ -1811,11 +1957,14 @@ fn batch_rename_reverse(pairs: Vec<RenamePairDto>) -> Result<(), String> {
     rename::apply(&plan, &task::Cancel::new(), |_, _| {})
 }
 
+/// 缓存类数据（缩略图、索引、私有回收区）。
 fn app_local_dir() -> PathBuf {
-    std::env::var("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| std::env::temp_dir())
-        .join("AIExplorer")
+    portable_root().map(|r| r.join("cache")).unwrap_or_else(|| {
+        std::env::var("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| std::env::temp_dir())
+            .join("AIExplorer")
+    })
 }
 
 fn hash_path(text: &str) -> u64 {
@@ -2432,6 +2581,10 @@ fn main() {
     if let Some(code) = shell::ctxmenu::helper_main() {
         std::process::exit(code);
     }
+    // 便携模式：WebView2 的浏览器数据也放到 exe 旁边。
+    if let Some(root) = portable_root() {
+        std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", root.join("webview"));
+    }
     // 全盘索引提权子进程：`--mft-dump <盘符…> <输出目录>`，导出完即退出。
     if let Some(code) = mft_dump_main() {
         std::process::exit(code);
@@ -2477,6 +2630,7 @@ fn main() {
             pending_drops: std::sync::Arc::new(Mutex::new(Vec::new())),
             drop_seq: std::sync::Arc::new(AtomicU64::new(1)),
             mft: Arc::new(MftState::new(watch_service.clone())),
+            hotkey: Mutex::new((None, None)),
             watched_dirs: std::sync::Arc::new(Mutex::new(Vec::new())),
         })
         .setup(move |app| {
@@ -2492,18 +2646,16 @@ fn main() {
                 let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
                 eprintln!("setup: hwnd={hwnd}");
 
-                // 全局热键唤出窗口（默认 Ctrl+Alt+E，环境变量 AIE_HOTKEY 可改，设为 off 关闭）。
-                let spec = std::env::var("AIE_HOTKEY").unwrap_or_else(|_| "Ctrl+Alt+E".into());
-                if !spec.eq_ignore_ascii_case("off") {
-                    let w = window.clone();
-                    let summon = Box::new(move || {
-                        let _ = w.unminimize();
-                        let _ = w.show();
-                        let _ = w.set_focus();
-                    });
-                    if let Err(e) = shell::hotkey::register(&spec, summon) {
+                // 全局热键唤出窗口：读设置（默认 Ctrl+Alt+E），环境变量 AIE_HOTKEY 可临时覆盖。
+                {
+                    let st = app.state::<AppState>();
+                    let pref = st.prefs.lock().map(|p| p.data().hotkey.clone()).unwrap_or_default();
+                    let spec = std::env::var("AIE_HOTKEY").unwrap_or(pref);
+                    if let Some(e) = apply_hotkey(&st, app.handle(), &spec) {
                         eprintln!("全局热键不可用：{e}");
                     }
+                    let live = st.prefs.lock().map(|p| p.data().mft_live).unwrap_or(true);
+                    st.mft.live_enabled.store(live, Ordering::Relaxed);
                 }
 
                 let state = app.state::<AppState>();
@@ -2566,6 +2718,10 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            settings_get,
+            settings_set_hotkey,
+            settings_set_mft_live,
+            open_data_dir,
             mft_status,
             mft_build,
             mft_search,

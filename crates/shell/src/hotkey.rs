@@ -9,7 +9,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
     MOD_SHIFT, MOD_WIN,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, PostThreadMessageW, MSG, WM_HOTKEY, WM_QUIT};
 
 use crate::ShellError;
 
@@ -41,9 +43,20 @@ pub fn parse(spec: &str) -> Option<(u32, u32)> {
     vk.map(|v| (mods, v))
 }
 
-/// 注册全局热键。成功后热键线程常驻，按下时调用 `on_press`。
+/// 已注册的热键；丢弃即注销（向热键线程投递 WM_QUIT）。
+pub struct HotkeyHandle {
+    thread_id: u32,
+}
+
+impl Drop for HotkeyHandle {
+    fn drop(&mut self) {
+        let _ = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// 注册全局热键。成功后热键线程常驻，按下时调用 `on_press`；丢弃返回的句柄即注销。
 /// 组合键已被其他程序占用时返回错误（不静默失败）。
-pub fn register(spec: &str, on_press: Box<dyn Fn() + Send>) -> Result<(), ShellError> {
+pub fn register(spec: &str, on_press: Box<dyn Fn() + Send>) -> Result<HotkeyHandle, ShellError> {
     let (mods, vk) = parse(spec).ok_or_else(|| ShellError::Os(format!("无法识别的热键：{spec}")))?;
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
@@ -53,7 +66,8 @@ pub fn register(spec: &str, on_press: Box<dyn Fn() + Send>) -> Result<(), ShellE
                 RegisterHotKey(None, 1, HOT_KEY_MODIFIERS(mods | MOD_NOREPEAT.0), vk)
             };
             let failed = ok.is_err();
-            let _ = tx.send(ok.map_err(|e| e.message()));
+            let tid = unsafe { GetCurrentThreadId() };
+            let _ = tx.send(ok.map(|_| tid).map_err(|e| e.message()));
             if failed {
                 return;
             }
@@ -67,7 +81,7 @@ pub fn register(spec: &str, on_press: Box<dyn Fn() + Send>) -> Result<(), ShellE
         })
         .map_err(|e| ShellError::Os(e.to_string()))?;
     match rx.recv() {
-        Ok(Ok(())) => Ok(()),
+        Ok(Ok(thread_id)) => Ok(HotkeyHandle { thread_id }),
         Ok(Err(m)) => Err(ShellError::Os(format!("热键 {spec} 注册失败（可能已被占用）：{m}"))),
         Err(_) => Err(ShellError::Os("热键线程异常退出".into())),
     }

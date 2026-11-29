@@ -33,6 +33,20 @@ pub struct PrefsData {
     /// ask | overwrite | skip | rename
     #[serde(default = "default_drop_policy")]
     pub drop_policy: String,
+    /// 全局唤出热键，如 `Ctrl+Alt+E`；空串表示关闭。
+    #[serde(default = "default_hotkey")]
+    pub hotkey: String,
+    /// 全盘索引是否实时跟踪文件变化。
+    #[serde(default = "default_true")]
+    pub mft_live: bool,
+}
+
+fn default_hotkey() -> String {
+    "Ctrl+Alt+E".to_string()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_drop_policy() -> String {
@@ -45,6 +59,8 @@ impl Default for PrefsData {
             favorites: Vec::new(),
             history: Vec::new(),
             drop_policy: default_drop_policy(),
+            hotkey: default_hotkey(),
+            mft_live: true,
         }
     }
 }
@@ -177,6 +193,24 @@ impl Prefs {
         self.data.drop_policy = policy.to_string();
         true
     }
+
+    /// 设置全局热键文本（不校验组合是否可用，由宿主注册时报告）。返回是否有变化。
+    pub fn set_hotkey(&mut self, spec: &str) -> bool {
+        let spec = spec.trim();
+        if self.data.hotkey == spec {
+            return false;
+        }
+        self.data.hotkey = spec.to_string();
+        true
+    }
+
+    pub fn set_mft_live(&mut self, on: bool) -> bool {
+        if self.data.mft_live == on {
+            return false;
+        }
+        self.data.mft_live = on;
+        true
+    }
 }
 
 impl PrefsData {
@@ -293,6 +327,29 @@ mod tests {
             "损坏文件应保留备份"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hotkey_and_mft_live_default_and_persist() {
+        let dir = std::env::temp_dir().join(format!("aie_prefs_hk_{}", std::process::id()));
+        let path = dir.join("prefs.json");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut prefs = Prefs::load(&path);
+        assert_eq!(prefs.data().hotkey, "Ctrl+Alt+E");
+        assert!(prefs.data().mft_live);
+        assert!(prefs.set_hotkey(" Win+Shift+E "));
+        assert!(!prefs.set_hotkey("Win+Shift+E"));
+        assert!(prefs.set_mft_live(false));
+        prefs.save().unwrap();
+        let back = Prefs::load(&path);
+        assert_eq!(back.data().hotkey, "Win+Shift+E");
+        assert!(!back.data().mft_live);
+        // 旧版文件没有新字段时取默认值
+        std::fs::write(&path, r#"{"favorites":[],"history":[]}"#).unwrap();
+        let old = Prefs::load(&path);
+        assert_eq!(old.data().hotkey, "Ctrl+Alt+E");
+        assert!(old.data().mft_live);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

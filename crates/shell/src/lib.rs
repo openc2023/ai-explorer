@@ -98,7 +98,8 @@ pub mod hotkey;
 #[cfg(not(windows))]
 pub mod hotkey {
     use crate::ShellError;
-    pub fn register(_spec: &str, _on_press: Box<dyn Fn() + Send>) -> Result<(), ShellError> {
+    pub struct HotkeyHandle;
+    pub fn register(_spec: &str, _on_press: Box<dyn Fn() + Send>) -> Result<HotkeyHandle, ShellError> {
         Err(ShellError::Unsupported)
     }
 }
