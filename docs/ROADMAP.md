@@ -56,6 +56,7 @@
 | 外观可配置：字体（等宽/无衬线）、字号、行高、图标尺寸、侧栏宽度、主题、视图 | ✅ 设置面板（Ctrl+,）持久化；GUI 未实机验证 |
 | 崩溃恢复（journal） | ⬜ |
 | **统一任务调度**（`crates/task`）：资源类隔离池、交互优先、按类队列上限、worker 空闲超时回收与 submit 补建、全局并发预算、排队取消、进度通道、超时不强杀（遗弃记账）、饱和快速失败 | ✅ 12 测试；`LocalIo` 命令经 `run_in_pool` 接入；远程/预览/索引/插件池尚无产品调用 |
+| **路径分类与池隔离**（`crates/platform`）：UNC / `\\?\UNC` / `DRIVE_REMOTE`（映射网络盘）/ `DRIVE_REMOVABLE`（U 盘）→ `RemoteIo`，固定盘/光驱/设备路径/相对路径 → `LocalIo` | ✅ 9 测试（platform 8 + 桌面 1）；`list_dir` 已按类提交，真实网络盘与慢速 U 盘需桌面环境实测 |
 | **传输引擎**（`crates/transfer`）：单文件队列化、进度事件、暂停/恢复、取消无残留、Skip/Overwrite/Rename、SHA-256 校验、`.part` 临时文件 | ✅ 5 测试；未接 UI，远程未接 |
 | **回收站改官方接口**：`IFileOperation` + 探针门控；探针失败返回 `Unavailable` 并回退私有回收区 | ✅ 2 单元测试；真实写入仍需普通桌面验证 |
 

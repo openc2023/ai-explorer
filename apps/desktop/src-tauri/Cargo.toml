@@ -18,6 +18,7 @@ ops = { path = "../../../crates/ops" }
 plugin = { path = "../../../crates/plugin" }
 task = { path = "../../../crates/task" }
 transfer = { path = "../../../crates/transfer" }
+platform = { path = "../../../crates/platform" }
 
 [target.'cfg(windows)'.dependencies]
 winrecycle = { path = "../../../crates/winrecycle" }

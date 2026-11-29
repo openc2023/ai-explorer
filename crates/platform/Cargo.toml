@@ -1,0 +1,9 @@
+[package]
+name = "platform"
+description = "平台适配层：路径分类（本地 / UNC / 网络盘 / 可移动盘），供资源池与后续 Linux/macOS 移植复用"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]

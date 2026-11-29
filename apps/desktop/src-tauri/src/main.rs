@@ -177,6 +177,16 @@ fn block_on<F: std::future::Future>(mut future: F) -> F::Output {
     }
 }
 
+/// 目录列举按路径分类进池：UNC / 映射网络盘 / 可移动盘进远程池，
+/// 远程 IO 卡住时不会占满本地浏览的 worker。
+fn pool_class_for(path: &str) -> ResourceClass {
+    if platform::classify(std::path::Path::new(path)).is_remote() {
+        ResourceClass::RemoteIo
+    } else {
+        ResourceClass::LocalIo
+    }
+}
+
 #[tauri::command]
 async fn list_dir(
     state: State<'_, AppState>,
@@ -197,12 +207,13 @@ async fn list_dir(
         dirs_first: true,
     };
 
+    let class = pool_class_for(&path);
     let req = ListReq::new(PathBuf::from(path))
         .limit(limit.unwrap_or(500))
         .cursor(cursor)
         .sort(sort);
 
-    run_in_pool(state.scheduler.clone(), ResourceClass::LocalIo, Duration::from_secs(10), move || {
+    run_in_pool(state.scheduler.clone(), class, Duration::from_secs(10), move || {
         let cancel = Cancel::new();
         let page = block_on(LocalFs::new().list(req, &cancel)).map_err(|e| e.to_string())?;
         Ok(PageDto {
@@ -847,5 +858,18 @@ mod tests {
         let stamp = dir_stamp(dir.to_string_lossy().into_owned()).unwrap();
         assert!(stamp > 0, "mtime 应为正数，实际 {stamp}");
         let _ = std::fs::remove_dir(dir);
+    }
+
+    #[test]
+    fn path_classification_selects_pool() {
+        // UNC 与网络盘/可移动盘进远程池，固定盘与相对路径进本地池。
+        assert_eq!(pool_class_for(r"\\nas\share\dir"), ResourceClass::RemoteIo);
+        assert_eq!(pool_class_for("//nas/share"), ResourceClass::RemoteIo);
+        let system_root = format!(
+            "{}\\",
+            std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string())
+        );
+        assert_eq!(pool_class_for(&system_root), ResourceClass::LocalIo);
+        assert_eq!(pool_class_for(r"relative\dir"), ResourceClass::LocalIo);
     }
 }

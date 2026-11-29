@@ -8,7 +8,7 @@
 cd C:\Users\USER\Downloads\esp32\ai-explorer
 $env:CARGO_HOME = "$PWD\.toolchain\cargo"; $env:PATH = "$env:CARGO_HOME\bin;$env:PATH"
 $env:TEMP = "$PWD\tmp"; $env:TMP = $env:TEMP
-cargo test            # 86 passed / 0 failed / 4 ignored
+cargo test            # 95 passed / 0 failed / 4 ignored
 ```
 
 | 关注点 | 覆盖 | 位置 |
@@ -25,6 +25,7 @@ cargo test            # 86 passed / 0 failed / 4 ignored
 | 插件权限 | 未声明权限、越出作用域均拒绝 | 同上 |
 | 插件禁用/启用持久化 | `disabled.json` 重载后仍生效 | 同上 |
 | 任务调度 | 资源类隔离、按类队列上限、交互优先、worker 空闲回收与 submit 补建、全局并发预算、排队取消、超时不强杀只记账、远程饱和不影响本地 | `task/tests/scheduler.rs`（12 例） |
+| 路径分类 | UNC / `\\?\UNC` / 映射网络盘 / 可移动盘 → 远程池；固定盘、光驱、设备路径、相对路径 → 本地池 | `platform` 单元 8 例 + 桌面壳 1 例 |
 | 传输引擎 | 进度、取消无残留、冲突改名、覆盖失败保留原目标、SHA-256 校验 | `transfer/tests/transfer.rs`（6 例） |
 | 目录树传输 | 嵌套目录、拒绝目标在源内、冲突改名、链接/联接点跳过 | `transfer/tests/tree.rs`（4 例） |
 | 断点续传 | 源 size/mtime 不变则跳过；变化则重传 | 同上（续传用例） |
@@ -32,7 +33,7 @@ cargo test            # 86 passed / 0 failed / 4 ignored
 | 回收站官方接口 | 探针门控：探针失败返回 Unavailable，由调用方回退 | `winrecycle` 2 单元 + 3 ignored 端到端 |
 | 内存增长 | 目录缓存 LRU 12、单目录上限 20 万 | `vfs` 常量 + 代码审查（**未实测 RSS**） |
 
-**尚未自动化**：远程断开（SMB/SFTP 还没实现）、多窗口（GUI）、真实系统回收站写入（受限会话无法写 `$Recycle.Bin`）。
+**尚未自动化**：远程断开（SMB/SFTP 还没实现）、多窗口（GUI）、真实系统回收站写入（受限会话无法写 `$Recycle.Bin`）。路径分类的真实映射网络盘/U 盘需在用户桌面环境挂载后验证；分类逻辑本身用注入的驱动器类型覆盖了 `DRIVE_REMOTE`/`DRIVE_REMOVABLE`。
 
 ## 二、人工清单（一次跑完，不必每个功能都找我）
 

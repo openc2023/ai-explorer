@@ -79,7 +79,7 @@ powershell -File scripts/run.ps1
 node tools/make-icon.js
 ```
 
-当前测试规模：86 个（vfs 19、ops 17、plugin 10、task 12、transfer 23、winrecycle 2、桌面壳 3），另有 4 个 ignored（1 基准 + 3 回收站端到端）。
+当前测试规模：95 个（vfs 19、ops 17、plugin 10、task 12、transfer 23、platform 8、winrecycle 2、桌面壳 4），另有 4 个 ignored（1 基准 + 3 回收站端到端）。
 
 ## 9. 回收站验证（必须在你自己的终端里跑）
 
@@ -102,8 +102,12 @@ ai-explorer/
 ├── apps/desktop/
 │   ├── web/                前端（无构建）
 │   └── src-tauri/          Tauri 外壳 + 命令（list/places/newfolder/copy/move/delete/restore/rename/preview/stamp）
-├── crates/vfs/             统一文件系统抽象 + 本地 provider + 18 个测试
+├── crates/vfs/             统一文件系统抽象 + 本地 provider + 19 个测试
 ├── crates/ops/             复制 / 移动 / 删除 / 私有回收区 + 17 个测试
+├── crates/task/            资源类调度池（空闲回收 / 补建 / 全局预算 / 队列上限）+ 12 个测试
+├── crates/transfer/        传输引擎（两阶段移动 / 断点续传 / 目录树）+ 23 个测试
+├── crates/plugin/          外部插件宿主（清单 / 权限 / 超时 / 崩溃隔离）+ 10 个测试
+├── crates/platform/        平台适配（UNC / 网络盘 / 可移动盘路径分类）+ 8 个测试
 ├── crates/winrecycle/      Windows 系统回收站（$I/$R 写入、按原路径还原）+ 探针
 ├── docs/                   需求、架构、插件、验收、ADR、Yazi 评估、基准
 ├── mockups/                界面截图
