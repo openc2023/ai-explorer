@@ -336,6 +336,14 @@ async fn read_preview(path: String, max_bytes: Option<usize>) -> Result<PreviewD
     .map_err(|e| e.to_string())?
 }
 
+/// 目录时间戳：用于低成本检测"目录内容是否变了"（新增/删除/改名会更新目录 mtime）。
+#[tauri::command]
+fn dir_stamp(path: String) -> Result<i64, String> {
+    let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+    let mtime = meta.modified().map_err(|e| e.to_string())?;
+    vfs::entry::to_unix_ms(mtime).ok_or_else(|| "无法转换时间戳".to_string())
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -347,7 +355,8 @@ fn main() {
             delete_path,
             rename_path,
             read_preview,
-            read_image_data_url
+            read_image_data_url,
+            dir_stamp
         ])
         .run(tauri::generate_context!())
         .expect("failed to run AI Explorer");
@@ -371,5 +380,14 @@ mod tests {
         assert_eq!(mime_of("PNG"), Some("image/png"));
         assert_eq!(mime_of("jpeg"), Some("image/jpeg"));
         assert_eq!(mime_of("exr"), None, "EXR 暂不支持浏览器内解码");
+    }
+
+    #[test]
+    fn dir_stamp_returns_mtime() {
+        let dir = std::env::temp_dir().join(format!("ae-stamp-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stamp = dir_stamp(dir.to_string_lossy().into_owned()).unwrap();
+        assert!(stamp > 0, "mtime 应为正数，实际 {stamp}");
+        let _ = std::fs::remove_dir(dir);
     }
 }

@@ -190,6 +190,11 @@
     return invoke("delete_path", { path, permanent });
   }
 
+  async function apiStamp(path) {
+    if (!isDesktop) return null;
+    return invoke("dir_stamp", { path });
+  }
+
   async function apiRename(path, newName) {
     if (!isDesktop) {
       await new Promise((r) => setTimeout(r, 40));
@@ -408,6 +413,7 @@
     tabs: [],
     tabIndex: 0,
     view: "list",
+    showHidden: false,
   };
 
   function currentTab() {
@@ -539,6 +545,8 @@
       crumbs.appendChild(b);
     }
 
+    attachPathEditor(root.querySelector(".pane-head"), p);
+
     const colhead = root.querySelector(".colhead");
     colhead.addEventListener("click", (e) => {
       const btn = e.target.closest("[data-sort]");
@@ -632,6 +640,40 @@
     }
   }
 
+  // ---------------- 可编辑地址栏（Ctrl+L / 双击面包屑） ----------------
+
+  function attachPathEditor(head, p) {
+    const input = document.createElement("input");
+    input.className = "path-input hidden";
+    input.spellcheck = false;
+    head.appendChild(input);
+
+    const close = () => input.classList.add("hidden");
+    const open = () => {
+      input.value = p.path;
+      input.classList.remove("hidden");
+      input.focus();
+      input.select();
+    };
+
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") {
+        const value = input.value.trim();
+        close();
+        if (value) navigate(value);
+      } else if (e.key === "Escape") {
+        close();
+      }
+    });
+    input.addEventListener("blur", close);
+    head.addEventListener("dblclick", (e) => {
+      if (e.target.closest(".crumbs")) open();
+    });
+
+    p.openPathEditor = open;
+  }
+
   // ---------------- 多列（Miller Columns） ----------------
 
   function makeViewButton() {
@@ -711,6 +753,7 @@
       makeViewButton()
     );
     head.appendChild(actions);
+    attachPathEditor(head, p);
     return head;
   }
 
@@ -929,7 +972,7 @@
           sortKey: p.sortKey,
           sortDesc: p.sortDesc,
         });
-        p.entries.push(...page.entries);
+        p.entries.push(...page.entries.filter((e) => state.showHidden || !e.hidden));
         p.total = page.total ?? p.entries.length;
         p.cursor = page.next;
         p.done = page.next == null;
@@ -941,6 +984,12 @@
       if (p.entries.length >= MAX_AUTO) break;
     }
     p.pumping = false;
+    // 刷新后尽量保住原来的选中项（按名字匹配）。
+    if (p.reselectName) {
+      const idx = p.entries.findIndex((e) => e.name === p.reselectName);
+      p.reselectName = null;
+      if (idx >= 0) p.selected = idx;
+    }
     // 多列视图里进入新目录时，自动选中第一项（与资源管理器一致）
     if (p.autoSelect && p.selected < 0 && p.entries.length) {
       p.selected = 0;
@@ -949,7 +998,10 @@
     notify(p);
   }
 
-  function reloadPane(p) {
+  function reloadPane(p, keepSelection = true) {
+    if (keepSelection && p.selected >= 0) {
+      p.reselectName = p.entries[p.selected] ? p.entries[p.selected].name : null;
+    }
     p.entries = [];
     p.total = null;
     p.cursor = null;
@@ -1203,7 +1255,36 @@
   }
 
   function onKey(e) {
+    const tag = document.activeElement ? document.activeElement.tagName : "";
+    if (tag === "INPUT" || tag === "TEXTAREA") return;
+
     const p = getPane(activePath());
+    if (e.ctrlKey && e.key.toLowerCase() === "l") {
+      e.preventDefault();
+      if (p.openPathEditor) p.openPathEditor();
+      return;
+    }
+    if (e.ctrlKey && e.key.toLowerCase() === "h") {
+      e.preventDefault();
+      state.showHidden = !state.showHidden;
+      try {
+        localStorage.setItem("ae.hidden", state.showHidden ? "1" : "0");
+      } catch {
+        /* 隐私模式忽略 */
+      }
+      // 让所有已缓存目录失效，可见面板重新加载时会按新规则过滤。
+      for (const pane of panes.values()) {
+        pane.entries = [];
+        pane.total = null;
+        pane.cursor = null;
+        pane.done = false;
+        pane.pumping = false;
+        pane.selected = -1;
+        pane.error = null;
+      }
+      renderAll();
+      return;
+    }
     if (e.ctrlKey && e.shiftKey && /^[1-4]$/.test(e.key)) {
       e.preventDefault();
       const pick = THEMES[Number(e.key) - 1];
@@ -1357,9 +1438,30 @@
     state.view = savedView === "miller" ? "miller" : "list";
     if (hash.split("&").includes("miller")) state.view = "miller";
 
+    try {
+      state.showHidden = localStorage.getItem("ae.hidden") === "1";
+    } catch {
+      state.showHidden = false;
+    }
+
     const envEl = $("#env");
     if (envEl) envEl.textContent = isDesktop ? home : "浏览器预览（假数据）";
     renderAll();
+
+    // 目录自动刷新：只轮询当前目录的时间戳（NTFS 下增删改名会更新目录 mtime），2 秒一次。
+    setInterval(async () => {
+      if (document.hidden) return;
+      const p = getPane(activePath());
+      if (p.pumping || !p.entries.length) return;
+      try {
+        const stamp = await apiStamp(p.path);
+        if (stamp == null) return;
+        if (p.stamp != null && stamp !== p.stamp) reloadPane(p);
+        p.stamp = stamp;
+      } catch {
+        /* 目录可能已被删除或不可读，忽略这一轮 */
+      }
+    }, 2000);
 
     // 方便截图/演示：URL 加 #split 直接进双栏。
     if (hash.split("&").includes("split")) toggleSplit();

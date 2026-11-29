@@ -443,6 +443,27 @@ body {
   border-bottom: 1px solid var(--line-soft);
   background: var(--panel);
   min-width: 0;
+  position: relative;
+}
+
+.path-input {
+  position: absolute;
+  left: 8px;
+  right: 96px;
+  top: 5px;
+  height: 26px;
+  background: var(--panel-2);
+  border: 1px solid var(--accent-line);
+  border-radius: var(--radius);
+  color: var(--fg);
+  font: 12.5px var(--mono);
+  padding: 0 8px;
+  outline: none;
+  z-index: 2;
+}
+
+.path-input.hidden {
+  display: none;
 }
 
 .crumbs {
