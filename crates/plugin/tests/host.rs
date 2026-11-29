@@ -239,3 +239,60 @@ fn unknown_plugin_is_not_found() {
     let err = host.invoke("ghost", "x", None).unwrap_err();
     assert!(matches!(err, PluginError::NotFound(_)), "实际：{err:?}");
 }
+
+#[test]
+fn preview_contribution_routes_extension_to_plugin_command() {
+    if !node_available() {
+        eprintln!("没有 node，跳过");
+        return;
+    }
+    let dir = scratch("preview");
+    let root = dir.join("plugins");
+    let scope = dir.join("scope");
+    let plugin_dir = root.join("previewer");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    fs::create_dir_all(&scope).unwrap();
+    fs::write(
+        plugin_dir.join("manifest.json"),
+        r#"{
+          "id": "previewer",
+          "name": "Previewer",
+          "api_version": 1,
+          "runtime": "external-process",
+          "entry": "main.js",
+          "command": "node",
+          "args": ["main.js"],
+          "permissions": ["filesystem.read"],
+          "contributes": {
+            "commands": [{"id": "preview", "title": "Preview"}],
+            "previews": [{"extensions": [".glb"], "command": "preview"}]
+          }
+        }"#,
+    )
+    .unwrap();
+    fs::write(
+        plugin_dir.join("main.js"),
+        r#"let raw="";process.stdin.setEncoding("utf8");
+process.stdin.on("data",c=>raw+=c);
+process.stdin.on("end",()=>{const req=JSON.parse(raw);
+process.stdout.write(JSON.stringify({ok:true,result:{text:"GLB summary for "+(req.params.path||"")}})+"\n");});"#,
+    )
+    .unwrap();
+    let host = PluginHost::discover(&root, &scope).unwrap();
+    assert_eq!(
+        host.preview_provider("glb"),
+        Some(("previewer".to_string(), "preview".to_string()))
+    );
+
+    let model = scope.join("scene.glb");
+    fs::write(&model, b"glTF").unwrap();
+    let value = host
+        .invoke("previewer", "preview", Some(&model))
+        .expect("invoke preview");
+    assert!(value
+        .get("text")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .contains("GLB summary"));
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -106,6 +106,92 @@ fn cache_key(path: &Path) -> String {
     path.to_string_lossy().to_lowercase()
 }
 
+/// 磁盘缩略图缓存：按“路径哈希 + mtime”命名，旧版本自然失效；总量超限时按修改时间清理。
+pub struct DiskCache {
+    dir: std::path::PathBuf,
+    cap_bytes: u64,
+    writes: u64,
+}
+
+impl DiskCache {
+    pub fn new(dir: impl Into<std::path::PathBuf>, cap_bytes: u64) -> Self {
+        Self {
+            dir: dir.into(),
+            cap_bytes: cap_bytes.max(1024),
+            writes: 0,
+        }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn file_for(&self, path: &Path, mtime_ms: i64) -> std::path::PathBuf {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for byte in cache_key(path).as_bytes() {
+            hash ^= *byte as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        self.dir
+            .join(format!("{hash:016x}-{mtime_ms}.png"))
+    }
+
+    pub fn get(&self, path: &Path, mtime_ms: i64) -> Option<Vec<u8>> {
+        std::fs::read(self.file_for(path, mtime_ms)).ok()
+    }
+
+    pub fn put(
+        &mut self,
+        path: &Path,
+        mtime_ms: i64,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        std::fs::create_dir_all(&self.dir).map_err(|e| format!("创建缩略图缓存：{e}"))?;
+        let file = self.file_for(path, mtime_ms);
+        if !file.exists() {
+            let tmp = file.with_extension("png.tmp");
+            std::fs::write(&tmp, bytes).map_err(|e| format!("写缩略图缓存：{e}"))?;
+            std::fs::rename(&tmp, &file).map_err(|e| format!("提交缩略图缓存：{e}"))?;
+        }
+        self.writes += 1;
+        if self.writes % 32 == 0 {
+            self.cleanup();
+        }
+        Ok(())
+    }
+
+    /// 超过容量时删除最旧的缓存文件（best effort）。
+    pub fn cleanup(&mut self) {
+        let Ok(read_dir) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
+        let mut files: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = read_dir
+            .flatten()
+            .filter_map(|entry| {
+                let meta = entry.metadata().ok()?;
+                if !meta.is_file() {
+                    return None;
+                }
+                Some((meta.modified().ok()?, meta.len(), entry.path()))
+            })
+            .collect();
+        let total: u64 = files.iter().map(|(_, size, _)| *size).sum();
+        if total <= self.cap_bytes {
+            return;
+        }
+        files.sort_by_key(|(time, _, _)| *time);
+        let mut current = total;
+        for (_, size, path) in files {
+            if current <= self.cap_bytes {
+                break;
+            }
+            if std::fs::remove_file(&path).is_ok() {
+                current = current.saturating_sub(size);
+            }
+        }
+    }
+}
+
 fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, ThumbError> {
     let mut out = Vec::new();
     {
@@ -280,6 +366,37 @@ mod tests {
         assert_eq!(cache.get(b, 1), None, "最久未使用的 b 应被淘汰");
         assert_eq!(cache.get(a, 2), None, "mtime 变化应失效");
         assert_eq!(cache.get(c, 1), Some(vec![3]));
+    }
+
+    #[test]
+    fn disk_cache_roundtrip_and_mtime_invalidation() {
+        let dir = scratch("disk");
+        let mut cache = DiskCache::new(dir.join("thumbs"), 1024 * 1024);
+        let path = Path::new(r"C:\pics\a.jpg");
+        assert!(cache.get(path, 1).is_none());
+        cache.put(path, 1, b"png-a").unwrap();
+        assert_eq!(cache.get(path, 1), Some(b"png-a".to_vec()));
+        assert!(cache.get(path, 2).is_none(), "mtime 变化后旧文件不应命中");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disk_cache_cleanup_enforces_cap() {
+        let dir = scratch("cap");
+        let mut cache = DiskCache::new(dir.join("thumbs"), 2048);
+        for i in 0..4 {
+            cache
+                .put(Path::new(&format!("C:\\pics\\{i}.jpg")), i, &vec![7u8; 900])
+                .unwrap();
+        }
+        cache.cleanup();
+        let total: u64 = std::fs::read_dir(cache.dir())
+            .unwrap()
+            .flatten()
+            .map(|e| e.metadata().unwrap().len())
+            .sum();
+        assert!(total <= 2048, "清理后总量 {total} 应不超过上限");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(windows)]

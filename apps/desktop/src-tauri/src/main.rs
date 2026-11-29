@@ -5,8 +5,8 @@
 //! 这一层只做两件事：把 UI 的请求转给 `vfs`，把结果转成可序列化的 DTO。
 //! 不在这里写文件操作逻辑，也不在这里做任何阻塞式等待（后续会改为 spawn_blocking）。
 
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -31,27 +31,70 @@ struct TransferEntry {
     skipped: Vec<String>,
 }
 
-struct SearchShared {
-    hits: Mutex<Vec<search::Hit>>,
-    stats: Mutex<search::Stats>,
-    done: AtomicBool,
+/// 一个根目录的索引状态。构建在后台线程里进行，完成后整体替换。
+struct IndexShared {
+    root: PathBuf,
+    cache_path: PathBuf,
+    index: Mutex<index::Index>,
+    building: AtomicBool,
+    ready: AtomicBool,
+    entries: AtomicU64,
     error: Mutex<Option<String>>,
+    cancel: task::Cancel,
 }
 
-impl Default for SearchShared {
-    fn default() -> Self {
+impl IndexShared {
+    fn new(root: PathBuf, cache_path: PathBuf) -> Self {
         Self {
-            hits: Mutex::new(Vec::new()),
-            stats: Mutex::new(search::Stats::default()),
-            done: AtomicBool::new(false),
+            index: Mutex::new(index::Index::new(root.clone())),
+            root,
+            cache_path,
+            building: AtomicBool::new(false),
+            ready: AtomicBool::new(false),
+            entries: AtomicU64::new(0),
             error: Mutex::new(None),
+            cancel: task::Cancel::new(),
         }
     }
 }
 
+struct SearchShared {
+    index: Arc<IndexShared>,
+    query: String,
+    include_hidden: bool,
+    seen: Mutex<HashSet<String>>,
+}
+
 struct SearchJob {
     shared: Arc<SearchShared>,
-    cancel: task::Cancel,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DropZone {
+    path: String,
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+}
+
+struct PendingDrop {
+    id: u64,
+    paths: Vec<PathBuf>,
+    dst_dir: PathBuf,
+    moving: bool,
+    conflicts: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingDropDto {
+    id: u64,
+    paths: Vec<String>,
+    dst_dir: String,
+    moving: bool,
+    conflicts: Vec<String>,
 }
 
 struct AppState {
@@ -66,6 +109,17 @@ struct AppState {
     searches: Arc<Mutex<HashMap<u64, SearchJob>>>,
     search_seq: Arc<AtomicU64>,
     thumbs: Arc<Mutex<thumbs::Cache>>,
+    thumb_disk: Arc<Mutex<thumbs::DiskCache>>,
+    thumb_cancels: Arc<Mutex<HashMap<u64, task::Cancel>>>,
+    watch: Option<Arc<watch::WatchService>>,
+    indexes: Arc<Mutex<HashMap<String, Arc<IndexShared>>>>,
+    /// 当前可见的文件夹行（物理像素坐标），拖入时用于定位投放目标。
+    drop_zones: Arc<Mutex<Vec<DropZone>>>,
+    /// 策略为“询问”且存在冲突的拖入，先挂起等 UI 决策。
+    pending_drops: Arc<Mutex<Vec<PendingDrop>>>,
+    drop_seq: Arc<AtomicU64>,
+    /// 已注册监视的目录（小写），超过上限时回收最旧的。
+    watched_dirs: Arc<Mutex<Vec<String>>>,
 }
 
 /// 把一次阻塞操作放进资源池执行，并施加超时。
@@ -88,6 +142,53 @@ where
             .submit(class, Priority::Interactive, move |_c: &task::Cancel, _p: &task::ProgressSink| {
                 let result = work();
                 *slot2.lock().expect("slot poisoned") = Some(result);
+                Ok(())
+            })
+            .map_err(|e| e.to_string())?;
+
+        match handle.wait(timeout) {
+            WaitOutcome::Done(Ok(())) => slot
+                .lock()
+                .expect("slot poisoned")
+                .take()
+                .unwrap_or_else(|| Err("任务没有返回结果".to_string())),
+            WaitOutcome::Done(Err(e)) => Err(e),
+            WaitOutcome::Timeout { .. } => Err("任务超时：IO 可能已卡死，已放弃等待".to_string()),
+            WaitOutcome::CancelledQueued => Err("任务在开始前被取消".to_string()),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 与 `run_in_pool` 相同，但可在排队阶段被外部 `Cancel` 放弃（缩略图滚出视图）。
+async fn run_in_pool_cancellable<T, F>(
+    scheduler: std::sync::Arc<Scheduler>,
+    class: ResourceClass,
+    timeout: Duration,
+    cancel: task::Cancel,
+    work: F,
+) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(move || {
+        if cancel.is_cancelled() {
+            return Err("cancelled".to_string());
+        }
+        let slot: Arc<Mutex<Option<Result<T, String>>>> = Arc::new(Mutex::new(None));
+        let slot2 = slot.clone();
+        let job_cancel = cancel.clone();
+
+        let handle = scheduler
+            .submit(class, Priority::Interactive, move |_c: &task::Cancel, _p: &task::ProgressSink| {
+                if job_cancel.is_cancelled() {
+                    *slot2.lock().expect("slot poisoned") = Some(Err("cancelled".to_string()));
+                } else {
+                    let result = work();
+                    *slot2.lock().expect("slot poisoned") = Some(result);
+                }
                 Ok(())
             })
             .map_err(|e| e.to_string())?;
@@ -190,6 +291,8 @@ struct PreviewDto {
     text: String,
     truncated: bool,
     is_binary: bool,
+    /// 若由插件提供预览，这里返回 provider 标识。
+    provider: Option<String>,
 }
 
 fn kind_str(kind: Kind) -> &'static str {
@@ -255,6 +358,24 @@ async fn list_dir(
     if let Ok(mut store) = state.prefs.lock() {
         if store.record_history(&path) {
             let _ = store.save();
+        }
+    }
+    if let Some(watch) = &state.watch {
+        if let Ok(mut dirs) = state.watched_dirs.lock() {
+            let key = path.to_lowercase();
+            if !dirs.contains(&key) {
+                if dirs.len() >= 32 {
+                    if let Some(old) = dirs.first().cloned() {
+                        dirs.remove(0);
+                        let _ = watch.unwatch(Path::new(&old));
+                    }
+                }
+                if let Err(e) = watch.watch_dir(Path::new(&path)) {
+                    eprintln!("监视目录失败（{path}）：{e}");
+                } else {
+                    dirs.push(key);
+                }
+            }
         }
     }
     let req = ListReq::new(PathBuf::from(path))
@@ -605,22 +726,75 @@ async fn read_image_data_url(
 }
 
 /// 读取文本前缀用于快速预览（最多 64KB，UTF-8 边界截断）。
+///
+/// 内置预览只认识文本/图片；其它二进制格式交给插件：清单里 `contributes.previews`
+/// 声明扩展名与命令，命令返回 `{ "text": "..." }`。
 #[tauri::command]
-async fn read_preview(path: String, max_bytes: Option<usize>) -> Result<PreviewDto, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+async fn read_preview(
+    state: State<'_, AppState>,
+    path: String,
+    max_bytes: Option<usize>,
+) -> Result<PreviewDto, String> {
+    let preview_path = path.clone();
+    let base = tauri::async_runtime::spawn_blocking(move || {
         vfs::preview::read_text_prefix(
-            std::path::Path::new(&path),
+            std::path::Path::new(&preview_path),
             max_bytes.unwrap_or(64 * 1024),
         )
         .map(|p| PreviewDto {
             text: p.text,
             truncated: p.truncated,
             is_binary: p.is_binary,
+            provider: None,
         })
         .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+
+    if !base.is_binary {
+        return Ok(base);
+    }
+    let extension = std::path::Path::new(&path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_string();
+    if extension.is_empty() {
+        return Ok(base);
+    }
+
+    let host = state.plugins.lock().map_err(|e| e.to_string())?;
+    let Some((plugin, command)) = host.preview_provider(&extension) else {
+        return Ok(base);
+    };
+    match host.invoke(&plugin, &command, Some(std::path::Path::new(&path))) {
+        Ok(value) => {
+            let text = value
+                .get("text")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    value
+                        .get("markdown")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
+                .unwrap_or_else(|| value.to_string());
+            Ok(PreviewDto {
+                text,
+                truncated: false,
+                is_binary: false,
+                provider: Some(format!("{plugin}/{command}")),
+            })
+        }
+        Err(e) => Ok(PreviewDto {
+            text: format!("二进制文件；插件预览失败：{e}"),
+            truncated: false,
+            is_binary: true,
+            provider: Some(format!("{plugin}/{command}")),
+        }),
+    }
 }
 
 /// 目录时间戳：用于低成本检测"目录内容是否变了"（新增/删除/改名会更新目录 mtime）。
@@ -828,20 +1002,155 @@ fn open_path(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn clipboard_read_files() -> Result<Vec<String>, String> {    shell::read_clipboard_files()
-        .map(|paths| {
-            paths
-                .into_iter()
-                .map(|p| p.to_string_lossy().into_owned())
-                .collect()
-        })
-        .map_err(|e| e.to_string())
+fn reveal_path(path: String) -> Result<(), String> {
+    shell::reveal_in_explorer(std::path::Path::new(&path)).map_err(|e| e.to_string())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClipboardDto {
+    paths: Vec<String>,
+    /// true = 系统剪贴板里的 Preferred DropEffect 为移动（剪切）。
+    moving: bool,
 }
 
 #[tauri::command]
-fn clipboard_write_files(paths: Vec<String>) -> Result<(), String> {
+fn clipboard_read() -> Result<ClipboardDto, String> {
+    let content = shell::read_clipboard().map_err(|e| e.to_string())?;
+    Ok(ClipboardDto {
+        paths: content
+            .paths
+            .into_iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect(),
+        moving: content.moving,
+    })
+}
+
+#[tauri::command]
+fn clipboard_write_files(paths: Vec<String>, moving: Option<bool>) -> Result<(), String> {
     let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-    shell::write_clipboard_files(&paths).map_err(|e| e.to_string())
+    shell::write_clipboard_files_effect(&paths, moving.unwrap_or(false))
+        .map_err(|e| e.to_string())
+}
+
+/// 拖入的统一入口：按策略直接提交，或把“询问 + 冲突”挂起等 UI 决策。
+fn queue_drop(
+    engine: &Engine,
+    transfers: &Arc<Mutex<HashMap<u64, TransferEntry>>>,
+    pending: &Arc<Mutex<Vec<PendingDrop>>>,
+    seq: &AtomicU64,
+    dir: PathBuf,
+    paths: Vec<PathBuf>,
+    moving: bool,
+    policy: ConflictPolicy,
+) {
+    if policy == ConflictPolicy::Ask {
+        let conflicts: Vec<String> = paths
+            .iter()
+            .filter(|path| {
+                path.file_name()
+                    .map(|name| dir.join(name).exists())
+                    .unwrap_or(false)
+            })
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        if !conflicts.is_empty() {
+            let id = seq.fetch_add(1, Ordering::Relaxed);
+            if let Ok(mut queue) = pending.lock() {
+                queue.push(PendingDrop {
+                    id,
+                    paths,
+                    dst_dir: dir,
+                    moving,
+                    conflicts,
+                });
+            }
+            return;
+        }
+    }
+    let conflict = policy.concrete().unwrap_or(XConflict::Rename);
+    for path in paths {
+        let _ = submit_path(
+            engine,
+            transfers,
+            path,
+            &dir,
+            if moving { "move" } else { "copy" },
+            conflict,
+        );
+    }
+}
+
+#[tauri::command]
+fn set_drop_zones(state: State<'_, AppState>, zones: Vec<DropZone>) {
+    if let Ok(mut guard) = state.drop_zones.lock() {
+        *guard = zones;
+    }
+}
+
+#[tauri::command]
+fn drop_pending(state: State<'_, AppState>) -> Vec<PendingDropDto> {
+    state
+        .pending_drops
+        .lock()
+        .map(|queue| {
+            queue
+                .iter()
+                .map(|drop| PendingDropDto {
+                    id: drop.id,
+                    paths: drop
+                        .paths
+                        .iter()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect(),
+                    dst_dir: drop.dst_dir.to_string_lossy().into_owned(),
+                    moving: drop.moving,
+                    conflicts: drop.conflicts.clone(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn drop_resolve(
+    state: State<'_, AppState>,
+    id: u64,
+    policy: String,
+) -> Result<Vec<u64>, String> {
+    let drop = {
+        let mut queue = state.pending_drops.lock().map_err(|e| e.to_string())?;
+        let index = queue
+            .iter()
+            .position(|drop| drop.id == id)
+            .ok_or_else(|| format!("拖入请求不存在：{id}"))?;
+        queue.remove(index)
+    };
+    let conflict = ConflictPolicy::parse(&policy)
+        .concrete()
+        .unwrap_or(XConflict::Rename);
+    let mut ids = Vec::new();
+    for path in drop.paths {
+        if let Some(task_id) = submit_path(
+            &state.engine,
+            &state.transfers,
+            path,
+            &drop.dst_dir,
+            if drop.moving { "move" } else { "copy" },
+            conflict,
+        )? {
+            ids.push(task_id);
+        }
+    }
+    Ok(ids)
+}
+
+#[tauri::command]
+fn drop_discard(state: State<'_, AppState>, id: u64) {
+    if let Ok(mut queue) = state.pending_drops.lock() {
+        queue.retain(|drop| drop.id != id);
+    }
 }
 
 #[derive(Serialize)]
@@ -869,15 +1178,31 @@ fn favorite_toggle(
     path: String,
     name: String,
     kind: String,
+    group: Option<String>,
 ) -> Result<bool, String> {
     let mut store = state.prefs.lock().map_err(|e| e.to_string())?;
     let added = store.toggle_favorite(prefs::Favorite {
         name,
         path,
         kind,
+        group: group.unwrap_or_default(),
     });
     store.save()?;
     Ok(added)
+}
+
+#[tauri::command]
+fn favorite_set_group(
+    state: State<'_, AppState>,
+    path: String,
+    group: String,
+) -> Result<bool, String> {
+    let mut store = state.prefs.lock().map_err(|e| e.to_string())?;
+    let changed = store.set_favorite_group(&path, &group);
+    if changed {
+        store.save()?;
+    }
+    Ok(changed)
 }
 
 #[tauri::command]
@@ -1024,6 +1349,118 @@ fn batch_rename_reverse(pairs: Vec<RenamePairDto>) -> Result<(), String> {
     rename::apply(&plan, &task::Cancel::new(), |_, _| {})
 }
 
+fn app_local_dir() -> PathBuf {
+    std::env::var("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir())
+        .join("AIExplorer")
+}
+
+fn hash_path(text: &str) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in text.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn index_key(root: &Path) -> String {
+    root.to_string_lossy().to_lowercase()
+}
+
+fn index_cache_path(root: &Path) -> PathBuf {
+    app_local_dir()
+        .join("index")
+        .join(format!("{:016x}.json", hash_path(&index_key(root))))
+}
+
+fn is_under(path: &Path, root: &Path) -> bool {
+    let path = index_key(path);
+    let root = index_key(root);
+    let root = root.trim_end_matches(['\\', '/']);
+    path == root
+        || path.starts_with(&format!("{root}\\"))
+        || path.starts_with(&format!("{root}/"))
+}
+
+/// 取得根目录索引；没有就加载缓存，缓存也没有就在 Index 池后台全量扫描。
+fn ensure_index(state: &State<'_, AppState>, root: &Path) -> Result<Arc<IndexShared>, String> {
+    let key = index_key(root);
+    if let Some(existing) = state
+        .indexes
+        .lock()
+        .map_err(|e| e.to_string())?
+        .get(&key)
+        .cloned()
+    {
+        return Ok(existing);
+    }
+
+    let cache_path = index_cache_path(root);
+    let shared = Arc::new(IndexShared::new(root.to_path_buf(), cache_path.clone()));
+    if let Some(loaded) = index::Index::load(root, &cache_path) {
+        let len = loaded.len();
+        if let Ok(mut guard) = shared.index.lock() {
+            *guard = loaded;
+        }
+        shared.entries.store(len as u64, Ordering::Relaxed);
+        shared.ready.store(true, Ordering::Relaxed);
+    }
+    if let Some(watch) = &state.watch {
+        let _ = watch.watch_tree(root);
+    }
+
+    {
+        let mut map = state.indexes.lock().map_err(|e| e.to_string())?;
+        map.insert(key.clone(), shared.clone());
+        if map.len() > 4 {
+            if let Some(stale) = map.keys().find(|k| **k != key).cloned() {
+                map.remove(&stale);
+            }
+        }
+    }
+
+    if !shared.ready.load(Ordering::Relaxed) {
+        shared.building.store(true, Ordering::Relaxed);
+        let job = shared.clone();
+        let root_path = root.to_path_buf();
+        let cache = cache_path.clone();
+        state
+            .scheduler
+            .submit(ResourceClass::Index, Priority::Background, move |_c, _p| {
+                let mut built = index::Index::new(root_path);
+                let result = built.build(&job.cancel, |count| {
+                    job.entries.store(count as u64, Ordering::Relaxed);
+                });
+                match result {
+                    Ok(()) => {
+                        let len = built.len();
+                        let _ = built.save(&cache);
+                        if let Ok(mut guard) = job.index.lock() {
+                            *guard = built;
+                        }
+                        job.entries.store(len as u64, Ordering::Relaxed);
+                        job.ready.store(true, Ordering::Relaxed);
+                    }
+                    Err(e) => {
+                        if let Ok(mut guard) = job.error.lock() {
+                            *guard = Some(e);
+                        }
+                    }
+                }
+                job.building.store(false, Ordering::Relaxed);
+                Ok(())
+            })
+            .map_err(|e| {
+                shared.building.store(false, Ordering::Relaxed);
+                e.to_string()
+            })?;
+    }
+
+    Ok(shared)
+}
+
 #[tauri::command]
 fn search_start(
     state: State<'_, AppState>,
@@ -1031,53 +1468,26 @@ fn search_start(
     query: String,
     include_hidden: Option<bool>,
 ) -> Result<u64, String> {
-    let options = search::Options {
-        query,
-        include_hidden: include_hidden.unwrap_or(false),
-        max_results: 2_000,
-        max_depth: 32,
-    };
+    if query.trim().is_empty() {
+        return Err("搜索词不能为空".into());
+    }
     let root_path = PathBuf::from(root);
     if !root_path.is_dir() {
         return Err("搜索根目录不存在".into());
     }
-
+    let index = ensure_index(&state, &root_path)?;
     let id = state.search_seq.fetch_add(1, Ordering::Relaxed);
-    let cancel = task::Cancel::new();
-    let shared = Arc::new(SearchShared::default());
-    let shared_job = shared.clone();
-    let cancel_job = cancel.clone();
-
-    state
-        .scheduler
-        .submit(ResourceClass::Index, Priority::Background, move |_c, _p| {
-            let result = search::search(&root_path, &options, &cancel_job, |hit| {
-                if let Ok(mut hits) = shared_job.hits.lock() {
-                    hits.push(hit);
-                }
-            });
-            match result {
-                Ok(stats) => {
-                    if let Ok(mut guard) = shared_job.stats.lock() {
-                        *guard = stats;
-                    }
-                }
-                Err(e) => {
-                    if let Ok(mut guard) = shared_job.error.lock() {
-                        *guard = Some(e);
-                    }
-                }
-            }
-            shared_job.done.store(true, Ordering::Relaxed);
-            Ok(())
-        })
-        .map_err(|e| e.to_string())?;
-
+    let shared = Arc::new(SearchShared {
+        index,
+        query,
+        include_hidden: include_hidden.unwrap_or(false),
+        seen: Mutex::new(HashSet::new()),
+    });
     state
         .searches
         .lock()
         .map_err(|e| e.to_string())?
-        .insert(id, SearchJob { shared, cancel });
+        .insert(id, SearchJob { shared });
     Ok(id)
 }
 
@@ -1087,6 +1497,8 @@ struct SearchSnapshot {
     hits: Vec<search::Hit>,
     next: usize,
     done: bool,
+    building: bool,
+    indexed: u64,
     scanned: u64,
     matched: u64,
     truncated: bool,
@@ -1098,57 +1510,191 @@ struct SearchSnapshot {
 fn search_poll(
     state: State<'_, AppState>,
     id: u64,
-    since: Option<usize>,
+    _since: Option<usize>,
 ) -> Result<SearchSnapshot, String> {
-    let guard = state.searches.lock().map_err(|e| e.to_string())?;
-    let job = guard.get(&id).ok_or_else(|| format!("搜索任务不存在：{id}"))?;
-    let all = job.shared.hits.lock().map_err(|e| e.to_string())?.clone();
-    let next = all.len();
-    let since = since.unwrap_or(0).min(next);
-    let hits = all.into_iter().skip(since).collect();
-    let stats = job
-        .shared
-        .stats
-        .lock()
-        .map_err(|e| e.to_string())?
-        .clone();
-    let error = job.shared.error.lock().map_err(|e| e.to_string())?.clone();
+    let shared = {
+        let guard = state.searches.lock().map_err(|e| e.to_string())?;
+        guard
+            .get(&id)
+            .ok_or_else(|| format!("搜索任务不存在：{id}"))?
+            .shared
+            .clone()
+    };
+
+    let index = shared.index.clone();
+    let indexed = index.entries.load(Ordering::Relaxed);
+    let building = index.building.load(Ordering::Relaxed);
+    let ready = index.ready.load(Ordering::Relaxed);
+    let index_error = index.error.lock().map_err(|e| e.to_string())?.clone();
+    if let Some(error) = index_error {
+        return Ok(SearchSnapshot {
+            hits: Vec::new(),
+            next: 0,
+            done: true,
+            building: false,
+            indexed,
+            scanned: indexed,
+            matched: 0,
+            truncated: false,
+            cancelled: false,
+            error: Some(error),
+        });
+    }
+    if !ready {
+        return Ok(SearchSnapshot {
+            hits: Vec::new(),
+            next: 0,
+            done: !building,
+            building,
+            indexed,
+            scanned: indexed,
+            matched: 0,
+            truncated: false,
+            cancelled: false,
+            error: None,
+        });
+    }
+
+    let results = {
+        let guard = index.index.lock().map_err(|e| e.to_string())?;
+        guard.query(&shared.query, shared.include_hidden, 2_000)
+    };
+    let truncated = results.len() >= 2_000;
+    let mut seen = shared.seen.lock().map_err(|e| e.to_string())?;
+    let mut hits = Vec::new();
+    for entry in results {
+        let key = entry.path.to_string_lossy().to_lowercase();
+        if !seen.insert(key) {
+            continue;
+        }
+        hits.push(search::Hit {
+            path: entry.path,
+            name: entry.name,
+            is_dir: entry.is_dir,
+            size: entry.size,
+            mtime_ms: entry.mtime_ms,
+        });
+    }
+    let matched = seen.len() as u64;
+    drop(seen);
+
     Ok(SearchSnapshot {
         hits,
-        next,
-        done: job.shared.done.load(Ordering::Relaxed),
-        scanned: stats.scanned,
-        matched: stats.matched,
-        truncated: stats.truncated,
-        cancelled: stats.cancelled,
-        error,
+        next: matched as usize,
+        done: true,
+        building: false,
+        indexed,
+        scanned: indexed,
+        matched,
+        truncated,
+        cancelled: false,
+        error: None,
     })
 }
 
 #[tauri::command]
-fn search_cancel(state: State<'_, AppState>, id: u64) -> Result<(), String> {
-    let guard = state.searches.lock().map_err(|e| e.to_string())?;
-    if let Some(job) = guard.get(&id) {
-        job.cancel.cancel();
-    }
+fn search_cancel(_state: State<'_, AppState>, _id: u64) -> Result<(), String> {
+    // 索引构建可能被其它搜索复用；取消只停止当前 UI 的结果流，由 search_close 释放任务。
     Ok(())
 }
 
 #[tauri::command]
 fn search_close(state: State<'_, AppState>, id: u64) -> Result<(), String> {
     let mut guard = state.searches.lock().map_err(|e| e.to_string())?;
-    if let Some(job) = guard.remove(&id) {
-        job.cancel.cancel();
-    }
+    guard.remove(&id);
     Ok(())
 }
 
-/// 生成缩略图 PNG 并返回 data URL；结果按路径 + mtime 缓存在内存里。
+/// 目录修订号：文件监视命中时变化，前端据此自动刷新当前目录。
+#[tauri::command]
+fn dir_revision(state: State<'_, AppState>, path: String) -> Option<u64> {
+    state
+        .watch
+        .as_ref()
+        .map(|watch| watch.revision(Path::new(&path)))
+}
+
+/// 索引更新线程：消费文件监视事件，增量维护已建立的索引，并定期落盘。
+fn spawn_index_updater(
+    watch: Arc<watch::WatchService>,
+    indexes: Arc<Mutex<HashMap<String, Arc<IndexShared>>>>,
+) {
+    let rx = watch.subscribe();
+    let _ = std::thread::Builder::new()
+        .name("ae-index-updater".into())
+        .spawn(move || {
+            let mut dirty: HashSet<String> = HashSet::new();
+            let mut last_save = std::time::Instant::now();
+            loop {
+                match rx.recv_timeout(Duration::from_millis(500)) {
+                    Ok(change) => {
+                        let snapshot: Vec<(String, Arc<IndexShared>)> = indexes
+                            .lock()
+                            .map(|map| {
+                                map.iter()
+                                    .map(|(key, index)| (key.clone(), index.clone()))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        for (key, index) in snapshot {
+                            if index.building.load(Ordering::Relaxed)
+                                || !is_under(&change.path, &index.root)
+                            {
+                                continue;
+                            }
+                            let Ok(mut guard) = index.index.lock() else {
+                                continue;
+                            };
+                            match std::fs::symlink_metadata(&change.path) {
+                                Ok(meta) if meta.is_dir() => {
+                                    let _ = guard.scan_tree(&change.path);
+                                }
+                                Ok(_) => guard.upsert(&change.path),
+                                Err(_) => guard.remove(&change.path),
+                            }
+                            index
+                                .entries
+                                .store(guard.len() as u64, Ordering::Relaxed);
+                            dirty.insert(key);
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        if last_save.elapsed() < Duration::from_secs(5) {
+                            continue;
+                        }
+                        let snapshot: Vec<(String, Arc<IndexShared>)> = indexes
+                            .lock()
+                            .map(|map| {
+                                map.iter()
+                                    .map(|(key, index)| (key.clone(), index.clone()))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        for (key, index) in snapshot {
+                            if !dirty.remove(&key) || !index.ready.load(Ordering::Relaxed) {
+                                continue;
+                            }
+                            if let Ok(guard) = index.index.lock() {
+                                let _ = guard.save(&index.cache_path);
+                            }
+                        }
+                        dirty.clear();
+                        last_save = std::time::Instant::now();
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        });
+}
+
+
+/// 生成缩略图 PNG 并返回 data URL；内存 + 磁盘两级缓存，可用 token 取消排队中的请求。
 #[tauri::command]
 async fn thumbnail(
     state: State<'_, AppState>,
     path: String,
     size: Option<u32>,
+    token: Option<u64>,
 ) -> Result<String, String> {
     let edge = size.unwrap_or(96).clamp(16, 512);
     let source = PathBuf::from(&path);
@@ -1160,24 +1706,64 @@ async fn thumbnail(
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
 
-    let cache = state.thumbs.clone();
-    if let Ok(mut guard) = cache.lock() {
+    let memory = state.thumbs.clone();
+    let disk = state.thumb_disk.clone();
+    if let Ok(mut guard) = memory.lock() {
         if let Some(bytes) = guard.get(&source, mtime) {
+            return Ok(png_data_url(&bytes));
+        }
+    }
+    if let Ok(guard) = disk.lock() {
+        if let Some(bytes) = guard.get(&source, mtime) {
+            if let Ok(mut mem) = memory.lock() {
+                mem.insert(&source, mtime, bytes.clone());
+            }
             return Ok(png_data_url(&bytes));
         }
     }
 
     let scheduler = state.scheduler.clone();
-    let source_job = source.clone();
-    let bytes = run_in_pool(scheduler, ResourceClass::Preview, Duration::from_secs(10), move || {
-        thumbs::thumbnail_png(&source_job, edge).map_err(|e| e.to_string())
-    })
-    .await?;
+    let cancels = state.thumb_cancels.clone();
+    let cancel = task::Cancel::new();
+    if let Some(t) = token {
+        if let Ok(mut guard) = cancels.lock() {
+            guard.insert(t, cancel.clone());
+        }
+    }
 
-    if let Ok(mut guard) = cache.lock() {
+    let source_job = source.clone();
+    let result = run_in_pool_cancellable(
+        scheduler,
+        ResourceClass::Preview,
+        Duration::from_secs(10),
+        cancel,
+        move || thumbs::thumbnail_png(&source_job, edge).map_err(|e| e.to_string()),
+    )
+    .await;
+
+    if let Some(t) = token {
+        if let Ok(mut guard) = cancels.lock() {
+            guard.remove(&t);
+        }
+    }
+    let bytes = result?;
+    if let Ok(mut guard) = memory.lock() {
         guard.insert(&source, mtime, bytes.clone());
     }
+    if let Ok(mut guard) = disk.lock() {
+        let _ = guard.put(&source, mtime, &bytes);
+    }
     Ok(png_data_url(&bytes))
+}
+
+/// 缩略图滚出可视区时取消排队请求；已经开始的解码无法中断，但结果会被前端丢弃。
+#[tauri::command]
+fn thumbnail_cancel(state: State<'_, AppState>, token: u64) {
+    if let Ok(guard) = state.thumb_cancels.lock() {
+        if let Some(cancel) = guard.get(&token) {
+            cancel.cancel();
+        }
+    }
 }
 
 fn png_data_url(bytes: &[u8]) -> String {
@@ -1186,7 +1772,11 @@ fn png_data_url(bytes: &[u8]) -> String {
 
 /// 从列表项发起系统拖拽（DoDragDrop 会阻塞主线程直到用户松手）。
 #[tauri::command]
-fn drag_start(app: tauri::AppHandle, paths: Vec<String>) -> Result<(), String> {
+fn drag_start(
+    app: tauri::AppHandle,
+    paths: Vec<String>,
+    moving: Option<bool>,
+) -> Result<(), String> {
     #[cfg(windows)]
     {
         use tauri::Manager;
@@ -1195,16 +1785,17 @@ fn drag_start(app: tauri::AppHandle, paths: Vec<String>) -> Result<(), String> {
             .ok_or_else(|| "主窗口不存在".to_string())?;
         let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
         let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        let moving = moving.unwrap_or(false);
         window
             .run_on_main_thread(move || {
-                let _ = shell::drag::do_drag(hwnd, &paths, true);
+                let _ = shell::drag::do_drag(hwnd, &paths, true, moving);
             })
             .map_err(|e| e.to_string())?;
         Ok(())
     }
     #[cfg(not(windows))]
     {
-        let _ = (app, paths);
+        let _ = (app, paths, moving);
         Err("仅 Windows 支持系统拖拽".into())
     }
 }
@@ -1368,6 +1959,17 @@ fn main() {
     let engine = std::sync::Arc::new(Engine::new(scheduler.clone()));
     let transfers = std::sync::Arc::new(Mutex::new(HashMap::new()));
     let store = std::sync::Arc::new(Mutex::new(prefs::Prefs::load(prefs_path())));
+    let watch_service = match watch::WatchService::new() {
+        Ok(service) => Some(std::sync::Arc::new(service)),
+        Err(e) => {
+            eprintln!("文件监视不可用，自动刷新退回轮询：{e}");
+            None
+        }
+    };
+    let indexes = std::sync::Arc::new(Mutex::new(HashMap::new()));
+    if let Some(watch) = &watch_service {
+        spawn_index_updater(watch.clone(), indexes.clone());
+    }
 
     tauri::Builder::default()
         .manage(AppState {
@@ -1380,6 +1982,17 @@ fn main() {
             searches: std::sync::Arc::new(Mutex::new(HashMap::new())),
             search_seq: std::sync::Arc::new(AtomicU64::new(1)),
             thumbs: std::sync::Arc::new(Mutex::new(thumbs::Cache::new(256))),
+            thumb_disk: std::sync::Arc::new(Mutex::new(thumbs::DiskCache::new(
+                app_local_dir().join("thumbs"),
+                256 * 1024 * 1024,
+            ))),
+            thumb_cancels: std::sync::Arc::new(Mutex::new(HashMap::new())),
+            watch: watch_service,
+            indexes,
+            drop_zones: std::sync::Arc::new(Mutex::new(Vec::new())),
+            pending_drops: std::sync::Arc::new(Mutex::new(Vec::new())),
+            drop_seq: std::sync::Arc::new(AtomicU64::new(1)),
+            watched_dirs: std::sync::Arc::new(Mutex::new(Vec::new())),
         })
         .setup(move |app| {
             #[cfg(windows)]
@@ -1396,35 +2009,47 @@ fn main() {
                 let transfers = state.transfers.clone();
                 let last_dir = state.last_dir.clone();
                 let store = state.prefs.clone();
+                let zones = state.drop_zones.clone();
+                let pending = state.pending_drops.clone();
+                let drop_seq = state.drop_seq.clone();
 
                 // 拖入是增强功能：OLE 初始化或注册失败时只禁用拖入，不让应用起不来。
                 if let Err(e) = shell::drag::init_ole() {
                     eprintln!("OLE 初始化失败，拖入功能禁用：{e}");
                 } else {
                     let handler = std::sync::Arc::new(
-                        move |paths: Vec<PathBuf>, moving: bool| {
-                            let Some(dir) = last_dir.lock().ok().and_then(|g| g.clone()) else {
+                        move |paths: Vec<PathBuf>, moving: bool, x: i32, y: i32| {
+                            // 优先命中文件夹行；否则落到最近列出的目录。
+                            let from_zone = zones.lock().ok().and_then(|list| {
+                                list.iter()
+                                    .find(|zone| {
+                                        x as f64 >= zone.left
+                                            && x as f64 <= zone.right
+                                            && y as f64 >= zone.top
+                                            && y as f64 <= zone.bottom
+                                    })
+                                    .map(|zone| PathBuf::from(&zone.path))
+                            });
+                            let Some(dir) =
+                                from_zone.or_else(|| last_dir.lock().ok().and_then(|g| g.clone()))
+                            else {
                                 return;
                             };
-                            let conflict = store
+                            let policy = store
                                 .lock()
                                 .ok()
-                                .map(|s| {
-                                    ConflictPolicy::parse(&s.data().drop_policy)
-                                        .concrete()
-                                        .unwrap_or(XConflict::Rename)
-                                })
-                                .unwrap_or(XConflict::Rename);
-                            for path in paths {
-                                let _ = submit_path(
-                                    &engine,
-                                    &transfers,
-                                    path,
-                                    &dir,
-                                    if moving { "move" } else { "copy" },
-                                    conflict,
-                                );
-                            }
+                                .map(|s| ConflictPolicy::parse(&s.data().drop_policy))
+                                .unwrap_or(ConflictPolicy::Rename);
+                            queue_drop(
+                                &engine,
+                                &transfers,
+                                &pending,
+                                &drop_seq,
+                                dir,
+                                paths,
+                                moving,
+                                policy,
+                            );
                         },
                     );
                     match shell::drag::register_drop_target(hwnd, handler) {
@@ -1463,12 +2088,18 @@ fn main() {
             transfer_move,
             paste_paths,
             open_path,
-            clipboard_read_files,
+            reveal_path,
+            clipboard_read,
             clipboard_write_files,
             set_drop_policy,
+            set_drop_zones,
+            drop_pending,
+            drop_resolve,
+            drop_discard,
             drag_start,
             prefs_get,
             favorite_toggle,
+            favorite_set_group,
             history_clear,
             batch_rename_preview,
             batch_rename_apply,
@@ -1477,7 +2108,9 @@ fn main() {
             search_poll,
             search_cancel,
             search_close,
-            thumbnail
+            dir_revision,
+            thumbnail,
+            thumbnail_cancel
         ])
         .run(tauri::generate_context!())
         .expect("failed to run AI Explorer");

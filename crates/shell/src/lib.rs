@@ -69,10 +69,20 @@ pub fn encode_hdrop(paths: &[PathBuf]) -> Vec<u8> {
     out
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipboardContent {
+    pub paths: Vec<PathBuf>,
+    /// true = 剪切（Preferred DropEffect 为 MOVE）。
+    pub moving: bool,
+}
+
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{open_path, read_clipboard_files, write_clipboard_files};
+pub use windows::{
+    open_path, read_clipboard, read_clipboard_files, reveal_in_explorer,
+    write_clipboard_files, write_clipboard_files_effect,
+};
 
 #[cfg(windows)]
 pub mod drag {
@@ -82,7 +92,10 @@ pub mod drag {
 #[cfg(not(windows))]
 mod unsupported;
 #[cfg(not(windows))]
-pub use unsupported::{open_path, read_clipboard_files, write_clipboard_files};
+pub use unsupported::{
+    open_path, read_clipboard, read_clipboard_files, reveal_in_explorer,
+    write_clipboard_files, write_clipboard_files_effect,
+};
 #[cfg(not(windows))]
 pub mod drag {
     pub use super::unsupported::drag::*;

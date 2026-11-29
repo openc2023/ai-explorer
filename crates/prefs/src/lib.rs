@@ -18,6 +18,9 @@ pub struct Favorite {
     pub path: String,
     /// dir | file
     pub kind: String,
+    /// 收藏分组；空字符串表示默认分组。
+    #[serde(default)]
+    pub group: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -117,6 +120,24 @@ impl Prefs {
         self.data.favorites.len() != before
     }
 
+    /// 修改已收藏项的分组；路径不存在时返回 false。
+    pub fn set_favorite_group(&mut self, path: &str, group: &str) -> bool {
+        let Some(favorite) = self
+            .data
+            .favorites
+            .iter_mut()
+            .find(|f| same_path(&f.path, path))
+        else {
+            return false;
+        };
+        let group = group.trim().to_string();
+        if favorite.group == group {
+            return false;
+        }
+        favorite.group = group;
+        true
+    }
+
     /// 记录一次目录访问；已是最新则返回 false（调用方据此避免重复写盘）。
     pub fn record_history(&mut self, path: &str) -> bool {
         if path.is_empty() {
@@ -199,7 +220,24 @@ mod tests {
             name: path.rsplit('\\').next().unwrap_or(path).to_string(),
             path: path.to_string(),
             kind: "dir".to_string(),
+            group: String::new(),
         }
+    }
+
+    #[test]
+    fn groups_are_persisted_and_editable() {
+        let dir = scratch("group");
+        let path = dir.join("prefs.json");
+        let mut prefs = Prefs::load(&path);
+        let mut fav = favorite(r"C:\work\project");
+        fav.group = "工作".to_string();
+        prefs.toggle_favorite(fav);
+        assert_eq!(prefs.data().favorites[0].group, "工作");
+        assert!(prefs.set_favorite_group(r"C:\work\project", "归档"));
+        assert!(!prefs.set_favorite_group(r"C:\work\project", "归档"));
+        prefs.save().unwrap();
+        assert_eq!(Prefs::load(&path).data().favorites[0].group, "归档");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

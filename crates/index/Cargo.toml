@@ -1,0 +1,14 @@
+[package]
+name = "index"
+description = "轻量文件索引：walkdir 全量扫描、按路径增量更新、内存查询、JSON 持久化"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+task = { path = "../task" }
+search = { path = "../search" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+walkdir = "2"

@@ -220,6 +220,11 @@
     return invoke("dir_stamp", { path });
   }
 
+  async function apiDirRevision(path) {
+    if (!isDesktop) return null;
+    return invoke("dir_revision", { path });
+  }
+
   async function apiTransferStart(src, dstDir) {
     if (!isDesktop) throw new Error("浏览器预览模式没有真实传输");
     return invoke("transfer_start", {
@@ -247,13 +252,33 @@
   }
 
   async function apiClipboardRead() {
-    if (!isDesktop) return [];
-    return invoke("clipboard_read_files");
+    if (!isDesktop) return { paths: [], moving: false };
+    return invoke("clipboard_read");
   }
 
-  async function apiClipboardWrite(paths) {
+  async function apiClipboardWrite(paths, moving = false) {
     if (!isDesktop) return;
-    return invoke("clipboard_write_files", { paths });
+    return invoke("clipboard_write_files", { paths, moving });
+  }
+
+  async function apiSetDropZones(zones) {
+    if (!isDesktop) return;
+    return invoke("set_drop_zones", { zones });
+  }
+
+  async function apiDropPending() {
+    if (!isDesktop) return [];
+    return invoke("drop_pending");
+  }
+
+  async function apiDropResolve(id, policy) {
+    if (!isDesktop) return [];
+    return invoke("drop_resolve", { id, policy });
+  }
+
+  async function apiDropDiscard(id) {
+    if (!isDesktop) return;
+    return invoke("drop_discard", { id });
   }
 
   async function apiPaste(paths, dstDir, mode, policy) {
@@ -261,9 +286,9 @@
     return invoke("paste_paths", { paths, dstDir, mode, policy });
   }
 
-  async function apiDragStart(paths) {
+  async function apiDragStart(paths, moving = false) {
     if (!isDesktop) return;
-    return invoke("drag_start", { paths });
+    return invoke("drag_start", { paths, moving });
   }
 
   async function apiOpenPath(path) {
@@ -271,14 +296,24 @@
     return invoke("open_path", { path });
   }
 
+  async function apiReveal(path) {
+    if (!isDesktop) return;
+    return invoke("reveal_path", { path });
+  }
+
   async function apiPrefs() {
     if (!isDesktop) return { favorites: [], history: [], dropPolicy: "rename" };
     return invoke("prefs_get");
   }
 
-  async function apiFavoriteToggle(path, name, kind) {
+  async function apiFavoriteToggle(path, name, kind, group = "") {
     if (!isDesktop) return true;
-    return invoke("favorite_toggle", { path, name, kind });
+    return invoke("favorite_toggle", { path, name, kind, group });
+  }
+
+  async function apiFavoriteSetGroup(path, group) {
+    if (!isDesktop) return true;
+    return invoke("favorite_set_group", { path, group });
   }
 
   async function apiHistoryClear() {
@@ -321,9 +356,14 @@
     return invoke("search_close", { id });
   }
 
-  async function apiThumbnail(path, size) {
+  async function apiThumbnail(path, size, token) {
     if (!isDesktop) return null;
-    return invoke("thumbnail", { path, size });
+    return invoke("thumbnail", { path, size, token });
+  }
+
+  async function apiThumbnailCancel(token) {
+    if (!isDesktop) return;
+    return invoke("thumbnail_cancel", { token });
   }
 
   async function apiRename(path, newName) {
@@ -585,6 +625,7 @@
     view: "list",
     showHidden: false,
     prefs: { favorites: [], history: [], dropPolicy: "rename" },
+    nav: { stack: [], index: -1 },
   };
 
   function currentTab() {
@@ -702,19 +743,38 @@
       box.appendChild(empty);
       return;
     }
-    for (const fav of state.prefs.favorites) {
-      const el = placeElement(fav.name || fav.path, fav.path, "★", fav.path === cur);
-      el.addEventListener("click", () => navigate(fav.path));
-      const remove = document.createElement("button");
-      remove.className = "place-remove";
-      remove.textContent = "×";
-      remove.title = "取消收藏";
-      remove.addEventListener("click", (e) => {
-        e.stopPropagation();
-        toggleFavorite(fav.path, fav.name, fav.kind);
-      });
-      el.appendChild(remove);
-      box.appendChild(el);
+    const groups = new Map();
+    for (const favorite of state.prefs.favorites) {
+      const group = favorite.group || "";
+      if (!groups.has(group)) groups.set(group, []);
+      groups.get(group).push(favorite);
+    }
+    const keys = [...groups.keys()].sort((a, b) => {
+      if (a === "") return -1;
+      if (b === "") return 1;
+      return a.localeCompare(b);
+    });
+    for (const group of keys) {
+      if (keys.length > 1 || group) {
+        const label = document.createElement("div");
+        label.className = "fav-group-label";
+        label.textContent = group || "默认分组";
+        box.appendChild(label);
+      }
+      for (const fav of groups.get(group)) {
+        const el = placeElement(fav.name || fav.path, fav.path, "★", fav.path === cur);
+        el.addEventListener("click", () => navigate(fav.path));
+        const remove = document.createElement("button");
+        remove.className = "place-remove";
+        remove.textContent = "×";
+        remove.title = "取消收藏";
+        remove.addEventListener("click", (e) => {
+          e.stopPropagation();
+          toggleFavorite(fav.path, fav.name, fav.kind, fav.group || "");
+        });
+        el.appendChild(remove);
+        box.appendChild(el);
+      }
     }
   }
 
@@ -747,11 +807,11 @@
     renderSidebar();
   }
 
-  async function toggleFavorite(path, name, kind) {
+  async function toggleFavorite(path, name, kind, group = "") {
     try {
-      const added = await apiFavoriteToggle(path, name, kind);
+      const added = await apiFavoriteToggle(path, name, kind, group);
       if (added) {
-        state.prefs.favorites.unshift({ path, name, kind });
+        state.prefs.favorites.unshift({ path, name, kind, group });
       } else {
         state.prefs.favorites = state.prefs.favorites.filter(
           (f) => f.path.toLowerCase() !== path.toLowerCase()
@@ -761,6 +821,28 @@
       flash(added ? `已收藏：${name}` : `已取消收藏：${name}`);
     } catch (err) {
       flash(`收藏失败：${err && err.message ? err.message : err}`);
+    }
+  }
+
+  async function favoriteGroupPrompt(path, name, kind) {
+    const group = window.prompt("收藏到分组（留空 = 默认分组）", "");
+    if (group === null) return;
+    if (!isFavorite(path)) {
+      await toggleFavorite(path, name, kind, group.trim());
+      return;
+    }
+    try {
+      const changed = await apiFavoriteSetGroup(path, group.trim());
+      if (changed) {
+        const favorite = state.prefs.favorites.find(
+          (f) => f.path.toLowerCase() === path.toLowerCase()
+        );
+        if (favorite) favorite.group = group.trim();
+      }
+      renderSidebar();
+      flash(group.trim() ? `已移到分组：${group.trim()}` : "已移到默认分组");
+    } catch (err) {
+      flash(`修改分组失败：${err && err.message ? err.message : err}`);
     }
   }
 
@@ -854,6 +936,8 @@
     });
     updateColhead(p, root);
 
+    root.querySelector('[data-act="back"]').addEventListener("click", () => goBack());
+    root.querySelector('[data-act="forward"]').addEventListener("click", () => goForward());
     root.querySelector('[data-act="up"]').addEventListener("click", () => navigate(parentOf(p.path)));
     root.querySelector('[data-act="search"]').addEventListener("click", () => openSearch(p.path));
     root.querySelector('[data-act="reload"]').addEventListener("click", () => reloadPane(p));
@@ -944,6 +1028,10 @@
     renderEpoch += 1;
     container.classList.toggle("split", Boolean(tab.right));
     container.innerHTML = "";
+    for (const pane of panes.values()) {
+      pane.thumbVisible = new Set();
+      pane.dropZoneRows = [];
+    }
 
     const sides = tab.right ? ["left", "right"] : ["left"];
     for (const side of sides) {
@@ -1065,6 +1153,8 @@
       return b;
     };
     actions.append(
+      mk("‹", "后退 (Alt+←)", () => goBack()),
+      mk("›", "前进 (Alt+→)", () => goForward()),
       mk("↑", "上一级 (Backspace)", () => navigate(parentOf(path))),
       mk("⌕", "搜索 (Ctrl+F)", () => openSearch(path)),
       mk("⟳", "刷新 (F5)", () => reloadPane(p)),
@@ -1209,6 +1299,8 @@
           ? "<b>读取中…</b>"
           : "<b>空文件夹</b><span>F7 新建文件夹，F5 刷新</span>";
       rowsEl.innerHTML = msg ? `<div class="empty">${msg}</div>` : "";
+      pruneThumbRequests(p, 0, 0);
+      updateDropZones(p, 0, 0);
       return;
     }
 
@@ -1221,6 +1313,8 @@
     const frag = document.createDocumentFragment();
     for (let i = start; i < end; i += 1) frag.appendChild(makeRow(p, p.entries[i], i));
     rowsEl.appendChild(frag);
+    pruneThumbRequests(p, start, end);
+    updateDropZones(p, start, end);
 
     // 滚到接近已载入末尾时继续加载下一页。
     maybeLoadMore(p, end, total);
@@ -1238,7 +1332,75 @@
     "mp4", "mkv", "mov", "webm", "pdf",
   ]);
   const thumbCache = new Map();
+  const thumbRequests = new Map();
+  let thumbTokenSeq = 0;
   let thumbActive = 0;
+
+  function isThumbPath(p, entry) {
+    if (!entry || entry.kind !== "file") return false;
+    const ext = (entry.name.split(".").pop() || "").toLowerCase();
+    return THUMB_EXTS.has(ext);
+  }
+
+  function pruneThumbRequests(p, start, end) {
+    const visible = new Set();
+    for (let i = start; i < end; i += 1) {
+      const entry = p.entries[i];
+      if (isThumbPath(p, entry)) {
+        visible.add(joinPath(p.path, entry.name).toLowerCase());
+      }
+    }
+    p.thumbVisible = visible;
+    const union = new Set();
+    for (const pane of panes.values()) {
+      if (pane.thumbVisible) {
+        for (const key of pane.thumbVisible) union.add(key);
+      }
+    }
+    for (const [key, request] of thumbRequests) {
+      if (!union.has(key)) {
+        if (request.promise) apiThumbnailCancel(request.token).catch(() => {});
+        thumbRequests.delete(key);
+      }
+    }
+  }
+
+  let dropZoneTimer = null;
+
+  /** 把当前可见文件夹行的屏幕矩形发给后端，拖入时用于命中文件夹行。 */
+  function updateDropZones(p, start, end) {
+    const zones = [];
+    const dpr = window.devicePixelRatio || 1;
+    const rowsEl =
+      p.rowsEl ||
+      (p.primaryListEl ? p.primaryListEl.querySelector(".rows") : null);
+    if (rowsEl) {
+      for (let i = start; i < end; i += 1) {
+        const entry = p.entries[i];
+        if (!entry || entry.kind !== "dir") continue;
+        const row = rowsEl.querySelector(`[data-index="${i}"]`);
+        if (!row) continue;
+        const rect = row.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        zones.push({
+          path: joinPath(p.path, entry.name),
+          left: rect.left * dpr,
+          top: rect.top * dpr,
+          right: rect.right * dpr,
+          bottom: rect.bottom * dpr,
+        });
+      }
+    }
+    p.dropZoneRows = zones;
+    if (dropZoneTimer) clearTimeout(dropZoneTimer);
+    dropZoneTimer = setTimeout(() => {
+      const all = [];
+      for (const pane of panes.values()) {
+        if (pane.dropZoneRows) all.push(...pane.dropZoneRows);
+      }
+      apiSetDropZones(all).catch(() => {});
+    }, 120);
+  }
 
   async function loadRowThumbnail(img, path, fallback) {
     const key = path.toLowerCase();
@@ -1247,12 +1409,22 @@
       img.src = cached;
       return;
     }
+    let request = thumbRequests.get(key);
+    if (!request) {
+      request = { token: ++thumbTokenSeq, promise: null };
+      request.promise = apiThumbnail(path, 40, request.token).catch(() => null);
+      thumbRequests.set(key, request);
+    }
+    const current = request;
     while (thumbActive >= 4) {
       await new Promise((r) => setTimeout(r, 50));
     }
     thumbActive += 1;
     try {
-      const url = await apiThumbnail(path, 40);
+      const url = await current.promise;
+      // 滚出视图或目录已切换：结果丢弃。
+      if (thumbRequests.get(key) !== current) return;
+      thumbRequests.delete(key);
       if (url) {
         thumbCache.set(key, url);
         if (thumbCache.size > 400) {
@@ -1263,7 +1435,7 @@
         img.replaceWith(fallback());
       }
     } catch {
-      // 缩略图失败就回退到类型徽标，不影响列表。
+      if (thumbRequests.get(key) === current) thumbRequests.delete(key);
       if (fallback) img.replaceWith(fallback());
     } finally {
       thumbActive -= 1;
@@ -1321,7 +1493,10 @@
         const entries = p.selection && p.selection.size
           ? selectedEntries(p)
           : [entry];
-        apiDragStart(entries.map((e) => joinPath(p.path, e.name))).catch((err) => {
+        apiDragStart(
+          entries.map((e) => joinPath(p.path, e.name)),
+          ev.shiftKey
+        ).catch((err) => {
           flash(`发起拖拽失败：${err && err.message ? err.message : err}`);
         });
       });
@@ -1552,7 +1727,28 @@
     }
   }
 
-  function navigate(path) {
+  function recordNavigation(path) {
+    if (!path) return;
+    if (state.nav.index >= 0 && state.nav.stack[state.nav.index] === path) return;
+    state.nav.stack = state.nav.stack.slice(0, state.nav.index + 1);
+    state.nav.stack.push(path);
+    if (state.nav.stack.length > 100) state.nav.stack.shift();
+    state.nav.index = state.nav.stack.length - 1;
+  }
+
+  function goBack() {
+    if (state.nav.index <= 0) return;
+    state.nav.index -= 1;
+    navigate(state.nav.stack[state.nav.index], false);
+  }
+
+  function goForward() {
+    if (state.nav.index >= state.nav.stack.length - 1) return;
+    state.nav.index += 1;
+    navigate(state.nav.stack[state.nav.index], false);
+  }
+
+  function navigate(path, record = true) {
     if (!path) return;
     closePreview();
     if (
@@ -1561,6 +1757,7 @@
     ) {
       state.pendingSelect = null;
     }
+    if (record) recordNavigation(path);
     recordLocalHistory(path);
     const changed = path !== activePath();
     setActivePath(path);
@@ -2025,8 +2222,15 @@
       const r = await apiPreview(full);
       // 期间用户可能已经切走：只渲染仍然是当前目标的结果。
       if (previewPath !== full) return;
+      if (r.provider) {
+        $("#preview-meta").textContent = `${fmtSize(entry.size)} · ${fmtTime(
+          entry.mtimeMs
+        )} · 插件 ${r.provider}`;
+      }
       const text = r.isBinary
-        ? "二进制文件，暂不支持文本预览。"
+        ? `二进制文件，暂不支持内置预览${
+            r.provider ? `（插件 ${r.provider} 未返回内容）` : ""
+          }。`
         : r.text + (r.truncated ? "\n\n…（已截断，仅显示前 64KB）" : "");
       const pre = document.createElement("pre");
       pre.className = "preview-text";
@@ -2123,7 +2327,7 @@
     clipboard.kind = entries[0].kind;
     renderStatus();
     // 同步写系统剪贴板，资源管理器可以直接粘贴；失败不影响应用内剪贴板。
-    apiClipboardWrite(paths).catch((err) => {
+    apiClipboardWrite(paths, mode === "move").catch((err) => {
       flash(`写系统剪贴板失败：${err && err.message ? err.message : err}`);
     });
     if (mode === "move") flash(`已剪切 ${paths.length} 项`);
@@ -2206,7 +2410,13 @@
               : { label: `复制 ${name}`, run: () => apiDelete(target, false) }
           );
         }
-        if (mode === "move") clipboard.path = null;
+        if (mode === "move") {
+          const movePaths = paths.slice();
+          clipboard.path = null;
+          clipboard.paths = [];
+          renderStatus();
+          watchMoveOutcome(result.taskIds, movePaths);
+        }
       }
       reloadPane(p);
     } catch (err) {
@@ -2214,11 +2424,92 @@
     }
   }
 
+  /** 移动任务失败/取消后恢复系统剪贴板的“剪切”状态，避免源文件还在却丢了剪切标记。 */
+  function watchMoveOutcome(taskIds, paths) {
+    const started = Date.now();
+    const timer = setInterval(async () => {
+      if (Date.now() - started > 120_000) {
+        clearInterval(timer);
+        return;
+      }
+      let list = [];
+      try {
+        list = await apiTransferList();
+      } catch {
+        return;
+      }
+      const relevant = list.filter((job) => taskIds.includes(job.id));
+      if (relevant.length < taskIds.length) return;
+      const terminal = new Set(["done", "failed", "cancelled", "skipped"]);
+      if (!relevant.every((job) => terminal.has(job.state))) return;
+      clearInterval(timer);
+      const failed = relevant.some(
+        (job) => job.state === "failed" || job.state === "cancelled"
+      );
+      if (!failed) {
+        flash(`移动完成：${taskIds.length} 项`);
+        return;
+      }
+      clipboard.paths = paths.slice();
+      clipboard.path = paths[0] || null;
+      clipboard.mode = "move";
+      clipboard.kind = "file";
+      renderStatus();
+      apiClipboardWrite(paths, true).catch(() => {});
+      flash("移动失败：源文件仍在，剪切状态已恢复，可重试粘贴");
+    }, 700);
+  }
+
+  async function pasteIntoFolder(dirPath) {
+    let paths = [];
+    let externalMoving = false;
+    try {
+      const content = await apiClipboardRead();
+      paths = content.paths || [];
+      externalMoving = Boolean(content.moving);
+    } catch {
+      /* 回退到应用内剪贴板 */
+    }
+    if (!paths.length && (clipboard.paths.length || clipboard.path)) {
+      paths = clipboard.paths.length ? clipboard.paths.slice() : [clipboard.path];
+    }
+    if (!paths.length) {
+      flash("剪贴板里没有文件");
+      return;
+    }
+    const mode =
+      externalMoving || clipboard.mode === "move" ? "move" : "copy";
+    try {
+      let result = await apiPaste(paths, dirPath, mode, "ask");
+      if (result.askRequired) {
+        const policy = await askConflict(result.conflicts);
+        if (!policy) return;
+        result = await apiPaste(paths, dirPath, mode, policy);
+      }
+      if (result.taskIds && result.taskIds.length) {
+        showTransfers();
+        flash(`已加入${mode === "move" ? "移动" : "复制"}队列：${paths.length} 项`);
+        if (mode === "move") {
+          clipboard.path = null;
+          clipboard.paths = [];
+          renderStatus();
+        }
+      }
+      const target = panes.get(dirPath);
+      if (target) reloadPane(target);
+    } catch (err) {
+      flash(`粘贴失败：${err && err.message ? err.message : err}`);
+    }
+  }
+
   async function pasteInto(p) {
     // 优先读系统剪贴板（与资源管理器互通）；没有文件时退回应用内剪贴板。
     let paths = [];
+    let externalMoving = false;
     try {
-      paths = await apiClipboardRead();
+      const content = await apiClipboardRead();
+      paths = content.paths || [];
+      externalMoving = Boolean(content.moving);
     } catch (err) {
       flash(`读系统剪贴板失败：${err && err.message ? err.message : err}`);
     }
@@ -2235,7 +2526,8 @@
       paths.some((path) =>
         internalPaths.some((p) => p.toLowerCase() === path.toLowerCase())
       );
-    const mode = internalMatch && clipboard.mode === "move" ? "move" : "copy";
+    const mode =
+      (internalMatch && clipboard.mode === "move") || externalMoving ? "move" : "copy";
     await pastePaths(p, paths, mode);
   }
 
@@ -2365,6 +2657,10 @@
         action: () => cutSelected(p),
       },
       { label: "粘贴到此处", action: () => pasteInto(p) },
+      dirPath && {
+        label: "粘贴到此文件夹",
+        action: () => pasteIntoFolder(dirPath),
+      },
       { separator: true },
       single && { label: "重命名", action: () => renameSelected(p) },
       entries.length > 1 && {
@@ -2376,12 +2672,25 @@
       { separator: true },
       dirPath && {
         label: isFavorite(dirPath) ? "取消收藏" : "收藏此文件夹",
-        action: () => toggleFavorite(dirPath, single.name, "dir"),
+        action: () => toggleFavorite(dirPath, single.name, "dir", ""),
+      },
+      dirPath && {
+        label: "收藏到分组…",
+        action: () => favoriteGroupPrompt(dirPath, single.name, "dir"),
       },
       {
         label: "复制路径",
         action: () => copyText(selectedPaths(p).join("\r\n")),
       },
+      single && {
+        label: "在资源管理器中显示",
+        action: () => {
+          apiReveal(selectedPaths(p)[0]).catch((err) => {
+            flash(`打开资源管理器失败：${err && err.message ? err.message : err}`);
+          });
+        },
+      },
+      { label: "属性", action: () => showProperties(p) },
       { label: "刷新", action: () => reloadPane(p) },
     ]);
   }
@@ -2394,7 +2703,11 @@
       { separator: true },
       {
         label: isFavorite(p.path) ? "取消收藏当前目录" : "收藏当前目录",
-        action: () => toggleFavorite(p.path, baseName(p.path), "dir"),
+        action: () => toggleFavorite(p.path, baseName(p.path), "dir", ""),
+      },
+      {
+        label: "收藏到分组…",
+        action: () => favoriteGroupPrompt(p.path, baseName(p.path), "dir"),
       },
       { label: "复制当前路径", action: () => copyText(p.path) },
       { label: "在此搜索", action: () => openSearch(p.path) },
@@ -2423,6 +2736,56 @@
 
   function baseName(path) {
     return String(path).replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
+  }
+
+  function showProperties(p) {
+    const entries = selectedEntries(p);
+    if (!entries.length) return;
+    const total = entries.reduce((sum, e) => sum + (e.size || 0), 0);
+    const newest = entries.reduce(
+      (max, e) => Math.max(max, e.mtimeMs || 0),
+      0
+    );
+    const rows = entries
+      .slice(0, 30)
+      .map(
+        (e) =>
+          `<div class="props-line"><span>${escapeHtml(e.name)}</span><span class="muted">${
+            e.kind === "dir" ? "文件夹" : fmtSize(e.size)
+          }</span></div>`
+      )
+      .join("");
+    const more =
+      entries.length > 30
+        ? `<div class="muted">…共 ${entries.length} 项</div>`
+        : "";
+    const backdrop = document.createElement("div");
+    backdrop.className = "conflict-backdrop";
+    backdrop.innerHTML = `
+      <div class="conflict-dialog props-dialog" role="dialog" aria-modal="true">
+        <h3>属性</h3>
+        <div class="props-line"><span>项目</span><span>${entries.length} 项</span></div>
+        <div class="props-line"><span>总大小</span><span>${fmtSize(total)}</span></div>
+        <div class="props-line"><span>最近修改</span><span>${fmtTime(newest)}</span></div>
+        <div class="props-line"><span>位置</span><span class="muted">${escapeHtml(p.path)}</span></div>
+        <div class="props-list">${rows}${more}</div>
+        <div class="conflict-actions"><button id="props-close" class="primary">关闭</button></div>
+      </div>`;
+    document.body.appendChild(backdrop);
+    const close = () => backdrop.remove();
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) close();
+    });
+    const button = backdrop.querySelector("#props-close");
+    if (button) button.addEventListener("click", close);
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        close();
+        document.removeEventListener("keydown", onKey, true);
+      }
+    };
+    document.addEventListener("keydown", onKey, true);
   }
 
   // ---------------- 批量重命名 ----------------
@@ -2646,12 +3009,14 @@
       appendSearchHits(snap.hits);
       const base = snap.error
         ? `失败：${snap.error}`
-        : `${snap.matched} 个结果 · 已扫描 ${snap.scanned} 项${
-            snap.truncated ? " · 已截断" : ""
-          }`;
+        : snap.building
+          ? `后台索引中… 已索引 ${snap.indexed} 项`
+          : `${snap.matched} 个结果 · 索引 ${snap.indexed} 项${
+              snap.truncated ? " · 已截断" : ""
+            }`;
       setSearchStatus(snap.done ? base : `搜索中… ${base}`);
       if (!snap.done) {
-        searchState.timer = setTimeout(() => pollSearch(id), 250);
+        searchState.timer = setTimeout(() => pollSearch(id), 300);
       }
     } catch (err) {
       setSearchStatus(`搜索失败：${err && err.message ? err.message : err}`);
@@ -2797,6 +3162,31 @@
       focusPane(currentTab().active === "left" ? "right" : "left");
       return;
     }
+    if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "n") {
+      e.preventDefault();
+      newFolder(p);
+      return;
+    }
+    if (e.altKey && e.key === "Enter") {
+      e.preventDefault();
+      showProperties(p);
+      return;
+    }
+    if (e.ctrlKey && e.key.toLowerCase() === "r") {
+      e.preventDefault();
+      reloadPane(p);
+      return;
+    }
+    if (e.altKey && e.key === "ArrowLeft") {
+      e.preventDefault();
+      goBack();
+      return;
+    }
+    if (e.altKey && e.key === "ArrowRight") {
+      e.preventDefault();
+      goForward();
+      return;
+    }
     if (e.key === "ArrowDown") {
       e.preventDefault();
       moveSelection(1, e.shiftKey);
@@ -2903,6 +3293,42 @@
     }
   }
 
+  // ---------------- 拖入冲突询问 ----------------
+
+  let dropDialogOpen = false;
+
+  async function pollPendingDrops() {
+    if (!isDesktop || dropDialogOpen) return;
+    let pending = [];
+    try {
+      pending = await apiDropPending();
+    } catch {
+      return;
+    }
+    if (!pending.length) return;
+    const drop = pending[0];
+    dropDialogOpen = true;
+    try {
+      const policy = await askConflict(drop.conflicts || []);
+      if (policy) {
+        const ids = await apiDropResolve(drop.id, policy);
+        if (ids.length) {
+          showTransfers();
+          flash(
+            `已加入${drop.moving ? "移动" : "复制"}队列：${ids.length} 项`
+          );
+        }
+      } else {
+        await apiDropDiscard(drop.id);
+      }
+    } catch (err) {
+      flash(`处理拖入失败：${err && err.message ? err.message : err}`);
+      await apiDropDiscard(drop.id).catch(() => {});
+    } finally {
+      dropDialogOpen = false;
+    }
+  }
+
   // ---------------- 启动 ----------------
 
   async function boot() {
@@ -2993,6 +3419,7 @@
     });
     document.addEventListener("scroll", closeContextMenu, true);
     window.addEventListener("blur", closeContextMenu);
+    setInterval(pollPendingDrops, 700);
 
     const hash = location.hash.replace(/^#/, "");
     const home = (state.places.find((x) => x.kind === "home") || state.places[0] || {}).path || "C:\\";
@@ -3007,6 +3434,9 @@
       state.tabs = [{ id: crypto.randomUUID(), left: initial, right: null, active: "left" }];
       state.tabIndex = 0;
     }
+
+    state.nav.stack = [activePath()];
+    state.nav.index = 0;
 
     // 主题优先，避免首帧闪烁
     const hashTheme = /(?:^|&)theme=([a-z]+)/.exec(hash);
@@ -3037,12 +3467,23 @@
     if (envEl) envEl.textContent = isDesktop ? home : "浏览器预览（假数据）";
     renderAll();
 
-    // 目录自动刷新：只轮询当前目录的时间戳（NTFS 下增删改名会更新目录 mtime），2 秒一次。
+    // 目录自动刷新：优先用文件监视修订号（事件驱动，800ms 轮询一次数字）；
+    // 监视不可用时退回目录 mtime 轮询。
+    let lastStampAt = 0;
     setInterval(async () => {
       if (document.hidden) return;
       const p = getPane(activePath());
-      if (p.pumping || !p.entries.length) return;
+      if (p.pumping || p.error) return;
       try {
+        const revision = await apiDirRevision(p.path);
+        if (revision != null) {
+          if (p.revision != null && revision !== p.revision) reloadPane(p);
+          p.revision = revision;
+          return;
+        }
+        const now = Date.now();
+        if (now - lastStampAt < 2500) return;
+        lastStampAt = now;
         const stamp = await apiStamp(p.path);
         if (stamp == null) return;
         if (p.stamp != null && stamp !== p.stamp) reloadPane(p);
@@ -3050,7 +3491,7 @@
       } catch {
         /* 目录可能已被删除或不可读，忽略这一轮 */
       }
-    }, 2000);
+    }, 800);
 
     // 方便截图/演示：URL 加 #split 直接进双栏。
     if (hash.split("&").includes("split")) toggleSplit();

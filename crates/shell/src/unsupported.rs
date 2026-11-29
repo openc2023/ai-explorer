@@ -3,7 +3,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::ShellError;
+use crate::{ClipboardContent, ShellError};
+
+pub fn read_clipboard() -> Result<ClipboardContent, ShellError> {
+    Err(ShellError::Unsupported)
+}
 
 pub fn read_clipboard_files() -> Result<Vec<PathBuf>, ShellError> {
     Err(ShellError::Unsupported)
@@ -13,7 +17,15 @@ pub fn write_clipboard_files(_paths: &[PathBuf]) -> Result<(), ShellError> {
     Err(ShellError::Unsupported)
 }
 
+pub fn write_clipboard_files_effect(_paths: &[PathBuf], _moving: bool) -> Result<(), ShellError> {
+    Err(ShellError::Unsupported)
+}
+
 pub fn open_path(_path: &std::path::Path) -> Result<(), ShellError> {
+    Err(ShellError::Unsupported)
+}
+
+pub fn reveal_in_explorer(_path: &std::path::Path) -> Result<(), ShellError> {
     Err(ShellError::Unsupported)
 }
 
@@ -35,7 +47,7 @@ pub mod drag {
 
     pub fn register_drop_target(
         _hwnd: isize,
-        _handler: Arc<dyn Fn(Vec<PathBuf>, bool) + Send + Sync>,
+        _handler: Arc<dyn Fn(Vec<PathBuf>, bool, i32, i32) + Send + Sync>,
     ) -> Result<DropRegistration, ShellError> {
         Err(ShellError::Unsupported)
     }
@@ -44,6 +56,7 @@ pub mod drag {
         _hwnd: isize,
         _paths: &[PathBuf],
         _allow_move: bool,
+        _moving: bool,
     ) -> Result<DropEffect, ShellError> {
         Err(ShellError::Unsupported)
     }

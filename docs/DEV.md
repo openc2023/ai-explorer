@@ -79,7 +79,7 @@ powershell -File scripts/run.ps1
 node tools/make-icon.js
 ```
 
-当前测试规模：129 个（vfs 19、ops 17、plugin 10、task 12、transfer 37、platform 8、shell 2、prefs 4、rename 6、search 6、thumbs 2、winrecycle 2、桌面壳 4），另有 4 个 ignored（1 基准 + 3 回收站端到端）。
+当前测试规模：142 个（vfs 19、ops 17、plugin 11、task 12、transfer 37、platform 8、shell 2、prefs 5、rename 6、search 6、index 6、watch 3、thumbs 4、winrecycle 2、桌面壳 4），另有 4 个 ignored（1 基准 + 3 回收站端到端）。
 
 ## 9. 回收站验证（必须在你自己的终端里跑）
 
@@ -107,10 +107,12 @@ ai-explorer/
 ├── crates/task/            资源类调度池（空闲回收 / 补建 / 全局预算 / 队列上限）+ 12 个测试
 ├── crates/transfer/        传输引擎（两阶段移动 / 断点续传 / 句柄保护 / 故障注入探针）+ 37 个测试
 ├── crates/shell/           Windows 剪贴板 CF_HDROP + OLE 拖拽（IDropTarget / DoDragDrop）+ 2 个格式测试
-├── crates/prefs/           收藏 / 最近访问 / 拖入策略持久化（JSON 原子写）+ 4 个测试
+├── crates/prefs/           收藏 / 分组 / 最近访问 / 拖入策略持久化 + 5 个测试
 ├── crates/rename/          批量重命名（模板 / 编号 / 两阶段交换 / 反向撤销）+ 6 个测试
-├── crates/search/          文件名递归搜索（通配符 / 隐藏项 / 上限 / 取消）+ 6 个测试
-├── crates/thumbs/          系统缩略图 → PNG + mtime LRU 缓存 + 2 个测试
+├── crates/search/          文件名匹配（通配符 / 隐藏项 / 上限 / 取消）+ 6 个测试
+├── crates/index/           后台文件索引（walkdir 扫描 / 增量更新 / JSON 持久化）+ 6 个测试
+├── crates/watch/           文件监视（notify：修订号 + 事件订阅）+ 3 个测试
+├── crates/thumbs/          系统缩略图 → PNG、内存/磁盘缓存、mtime 失效 + 4 个测试
 ├── crates/plugin/          外部插件宿主（清单 / 权限 / 超时 / 崩溃隔离）+ 10 个测试
 ├── crates/platform/        平台适配（UNC / 网络盘 / 可移动盘路径分类）+ 8 个测试
 ├── crates/winrecycle/      Windows 系统回收站（$I/$R 写入、按原路径还原）+ 探针

@@ -24,6 +24,8 @@ prefs = { path = "../../../crates/prefs" }
 rename = { path = "../../../crates/rename" }
 search = { path = "../../../crates/search" }
 thumbs = { path = "../../../crates/thumbs" }
+watch = { path = "../../../crates/watch" }
+index = { path = "../../../crates/index" }
 
 [target.'cfg(windows)'.dependencies]
 winrecycle = { path = "../../../crates/winrecycle" }

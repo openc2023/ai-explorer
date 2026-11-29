@@ -34,6 +34,8 @@ pub struct PluginView {
     pub status: PluginStatus,
     pub commands: Vec<String>,
     pub permissions: Vec<String>,
+    /// 该插件声明可预览的扩展名（不含点）。
+    pub previews: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,8 +169,39 @@ impl PluginHost {
                     .map(|c| c.id.clone())
                     .collect(),
                 permissions: e.manifest.permissions.clone(),
+                previews: e
+                    .manifest
+                    .contributes
+                    .previews
+                    .iter()
+                    .flat_map(|p| p.extensions.iter())
+                    .map(|ext| ext.trim_start_matches('.').to_lowercase())
+                    .collect(),
             })
             .collect()
+    }
+
+    /// 找到能预览该扩展名的已启用插件及其命令。
+    pub fn preview_provider(&self, extension: &str) -> Option<(String, String)> {
+        let extension = extension.trim_start_matches('.').to_lowercase();
+        let mut enabled: Vec<&Entry> = self
+            .entries
+            .values()
+            .filter(|entry| matches!(&entry.status, PluginStatus::Enabled))
+            .collect();
+        enabled.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
+        for entry in enabled {
+            for preview in &entry.manifest.contributes.previews {
+                if preview
+                    .extensions
+                    .iter()
+                    .any(|ext| ext.trim_start_matches('.').eq_ignore_ascii_case(&extension))
+                {
+                    return Some((entry.manifest.id.clone(), preview.command.clone()));
+                }
+            }
+        }
+        None
     }
 
     /// 启用/禁用并持久化到 `disabled.json`。

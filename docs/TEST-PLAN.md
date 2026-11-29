@@ -8,7 +8,7 @@
 cd C:\Users\USER\Downloads\esp32\ai-explorer
 $env:CARGO_HOME = "$PWD\.toolchain\cargo"; $env:PATH = "$env:CARGO_HOME\bin;$env:PATH"
 $env:TEMP = "$PWD\tmp"; $env:TMP = $env:TEMP
-cargo test            # 129 passed / 0 failed / 4 ignored
+cargo test            # 142 passed / 0 failed / 4 ignored
 ```
 
 | 关注点 | 覆盖 | 位置 |
@@ -38,10 +38,12 @@ cargo test            # 129 passed / 0 failed / 4 ignored
 | 系统剪贴板 | CF_HDROP 头偏移/宽字符/多文件/双 NUL 编码；真实剪贴板读写需桌面实机 | `shell` 单元 2 例 |
 | 四种冲突策略 | ask/overwrite/skip/rename 解析与具体策略映射；ask 不自动执行、由 UI 选择后重提 | `transfer` 单元 2 例 + `paste_paths` |
 | OLE 拖拽 | `IDropTarget` 注册、`DoDragDrop` + `IDataObject`/`IDropSource` 编译通过；与 Explorer/桌面互拖未自动化 | 需桌面实机 |
-| 收藏 / 最近访问 | 收藏切换与重载、历史去重/上限/清空、坏配置回退、拖入策略持久化 | `prefs` 单元 4 例 |
+| 收藏 / 最近访问 | 收藏切换与重载、分组持久化、历史去重/上限/清空、坏配置回退、拖入策略持久化 | `prefs` 单元 5 例 |
 | 批量重命名 | 编号模板保留扩展名、查找替换/大小写、重名/非法/保留名拒绝、已存在目标拒绝、两阶段交换、取消、反向撤销 | `rename` 单元 6 例 |
-| 文件名搜索 | 嵌套/大小写、通配符、隐藏项开关、结果上限、取消、深度限制 | `search` 单元 6 例 |
-| 缩略图 | mtime 失效 + LRU 淘汰；真实 Windows 外壳缩略图输出可解码 PNG（受限会话无提供程序时自动跳过） | `thumbs` 单元 2 例 |
+| 文件名搜索 / 索引 | 子串与通配符、隐藏项、结果上限、取消、深度限制；索引扫描/增量 upsert/子树删除/持久化/过期缓存重建 | `search` 6 例 + `index` 6 例 |
+| 文件监视 | 创建触发修订号、事件投递、递归监视子目录 | `watch` 单元 3 例 |
+| 缩略图 | 内存 LRU + mtime 失效、磁盘缓存命中/失效/容量清理、真实 Windows 外壳缩略图 | `thumbs` 单元 4 例 |
+| 插件预览扩展 | `contributes.previews` 声明扩展名 → `preview_provider` 路由 → 真实子进程返回文本 | `plugin/tests/host.rs`（1 例） |
 | 回收站官方接口 | 探针门控：探针失败返回 Unavailable，由调用方回退 | `winrecycle` 2 单元 + 3 ignored 端到端 |
 | 内存增长 | 目录缓存 LRU 12、单目录上限 20 万 | `vfs` 常量 + 代码审查（**未实测 RSS**） |
 
@@ -87,6 +89,14 @@ powershell -File scripts\run.ps1
 | M26 | `Ctrl+F` 输入关键字 | 搜索面板流式出现结果与扫描计数；`Esc`/× 停止；点击结果跳转并选中 |
 | M27 | 打开图片/视频目录 | 行内缩略图异步出现，滚动不卡；不可出图时回退为类型徽标 |
 | M28 | 双击 / Enter / 右键"打开"一个文本或图片文件 | 用系统默认程序打开；目录仍在本程序内进入 |
+| M29 | 在当前目录用资源管理器新建/改名/删除文件 | 1 秒内列表自动刷新，不需要按 F5 |
+| M30 | `Ctrl+F` 首次搜索一个大目录，再搜同一目录 | 首次显示"后台索引中… 已索引 N 项"，完成后出结果；第二次立即出结果 |
+| M31 | 图片目录快速滚动，让缩略图不断进出视野 | 不卡顿；滚出的请求被取消，内存/磁盘缓存命中后回显 |
+| M32 | 把文件从 Explorer 拖到本程序某个**文件夹行**上 | 文件进入该文件夹，而不是当前目录 |
+| M33 | Explorer 里剪切文件 → 本程序 `Ctrl+V`；本程序 `Ctrl+X` → Explorer 粘贴 | 两边都执行移动；移动失败时本程序恢复剪切状态而不是丢标记 |
+| M34 | 右键 → 属性 / 在资源管理器中显示 / 粘贴到此文件夹 | 属性汇总正确；资源管理器定位到该项；粘贴进入目标文件夹 |
+| M35 | `Alt+←` / `Alt+→` / 工具栏 ‹ › | 前进后退按访问顺序工作 |
+| M36 | 右键 → 收藏到分组；重启程序 | 侧栏按分组显示收藏，分组与顺序保持 |
 
 故障注入（可选，但很有价值）：
 

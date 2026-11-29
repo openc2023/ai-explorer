@@ -45,6 +45,17 @@ fn default_activation() -> String {
 pub struct Contributes {
     #[serde(default)]
     pub commands: Vec<CommandContribution>,
+    /// 专业格式预览扩展：声明扩展名 + 插件内命令。
+    #[serde(default)]
+    pub previews: Vec<PreviewContribution>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PreviewContribution {
+    /// 例如 ["glb", "gltf"]，可带点。
+    pub extensions: Vec<String>,
+    /// 插件命令名，返回 { "text": "..." }。
+    pub command: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -105,6 +116,16 @@ impl Manifest {
         }
         if self.entry.is_empty() {
             return Err(ManifestError::Invalid("entry 不能为空".into()));
+        }
+        for preview in &self.contributes.previews {
+            if preview.extensions.is_empty() {
+                return Err(ManifestError::Invalid(
+                    "preview 至少声明一个扩展名".into(),
+                ));
+            }
+            if preview.command.is_empty() {
+                return Err(ManifestError::Invalid("preview.command 不能为空".into()));
+            }
         }
 
         // 防目录穿越：入口必须落在插件目录内。

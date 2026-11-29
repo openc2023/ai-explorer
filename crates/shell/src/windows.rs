@@ -3,21 +3,22 @@
 use std::ffi::{c_void, OsString};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use windows::core::{implement, PCWSTR, Ref, Result as WinResult, HRESULT};
 use windows::Win32::Foundation::{
-    DV_E_FORMATETC, E_NOTIMPL, HANDLE, HGLOBAL, HWND, OLE_E_ADVISENOTSUPPORTED, POINTL,
+    DV_E_FORMATETC, E_NOTIMPL, HANDLE, HGLOBAL, HWND, OLE_E_ADVISENOTSUPPORTED, POINTL, POINT,
     DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
 };
 use windows::Win32::System::Com::{
     IDataObject, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, DATADIR_GET, DVASPECT_CONTENT,
     FORMATETC, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
 };
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
-    SetClipboardData,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::{
@@ -28,7 +29,7 @@ use windows::Win32::System::SystemServices::{MODIFIERKEYS_FLAGS, MK_LBUTTON, MK_
 use windows::Win32::UI::Shell::{DragQueryFileW, SHCreateStdEnumFmtEtc, HDROP, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-use crate::{encode_hdrop, ShellError, CF_HDROP};
+use crate::{encode_hdrop, ClipboardContent, ShellError, CF_HDROP};
 
 fn win_err(e: windows::core::Error) -> ShellError {
     ShellError::Os(format!("{e}"))
@@ -104,16 +105,63 @@ fn extract_paths(hdrop: HDROP) -> Vec<PathBuf> {
     out
 }
 
-pub fn read_clipboard_files() -> Result<Vec<PathBuf>, ShellError> {
+const CFSTR_PREFERREDDROPEFFECT: &str = "Preferred DropEffect";
+
+/// "Preferred DropEffect" 的注册格式；0 表示注册失败。
+fn preferred_effect_format() -> u16 {
+    static FORMAT: OnceLock<u16> = OnceLock::new();
+    *FORMAT.get_or_init(|| {
+        let wide: Vec<u16> = CFSTR_PREFERREDDROPEFFECT
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let id = unsafe { RegisterClipboardFormatW(PCWSTR(wide.as_ptr())) };
+        id as u16
+    })
+}
+
+fn read_effect_lock() -> bool {
+    let format = preferred_effect_format();
+    if format == 0 || unsafe { IsClipboardFormatAvailable(format as u32) }.is_err() {
+        return false;
+    }
+    let Ok(handle) = (unsafe { GetClipboardData(format as u32) }) else {
+        return false;
+    };
+    let hglobal = HGLOBAL(handle.0);
+    let ptr = unsafe { GlobalLock(hglobal) } as *const u32;
+    if ptr.is_null() {
+        return false;
+    }
+    let value = unsafe { *ptr };
+    let _ = unsafe { GlobalUnlock(hglobal) };
+    value & DROPEFFECT_MOVE.0 != 0
+}
+
+pub fn read_clipboard() -> Result<ClipboardContent, ShellError> {
     let _guard = open_clipboard()?;
     if unsafe { IsClipboardFormatAvailable(CF_HDROP as u32) }.is_err() {
-        return Ok(Vec::new());
+        return Ok(ClipboardContent {
+            paths: Vec::new(),
+            moving: false,
+        });
     }
     let handle = unsafe { GetClipboardData(CF_HDROP as u32) }.map_err(win_err)?;
-    Ok(extract_paths(HDROP(handle.0)))
+    Ok(ClipboardContent {
+        paths: extract_paths(HDROP(handle.0)),
+        moving: read_effect_lock(),
+    })
+}
+
+pub fn read_clipboard_files() -> Result<Vec<PathBuf>, ShellError> {
+    Ok(read_clipboard()?.paths)
 }
 
 pub fn write_clipboard_files(paths: &[PathBuf]) -> Result<(), ShellError> {
+    write_clipboard_files_effect(paths, false)
+}
+
+pub fn write_clipboard_files_effect(paths: &[PathBuf], moving: bool) -> Result<(), ShellError> {
     if paths.is_empty() {
         return Err(ShellError::Os("没有要写入剪贴板的文件".into()));
     }
@@ -121,14 +169,25 @@ pub fn write_clipboard_files(paths: &[PathBuf]) -> Result<(), ShellError> {
     let _guard = open_clipboard()?;
     unsafe { EmptyClipboard() }.map_err(win_err)?;
     let hglobal = alloc_hglobal(&bytes).map_err(win_err)?;
-    match unsafe { SetClipboardData(CF_HDROP as u32, Some(HANDLE(hglobal.0))) } {
-        // 成功后所有权归系统剪贴板，不能自己释放。
-        Ok(_) => Ok(()),
-        Err(e) => {
-            free_hglobal(hglobal);
-            Err(win_err(e))
+    if let Err(e) = unsafe { SetClipboardData(CF_HDROP as u32, Some(HANDLE(hglobal.0))) } {
+        free_hglobal(hglobal);
+        return Err(win_err(e));
+    }
+    // 最佳努力写入 Preferred DropEffect；即使失败，CF_HDROP 仍然可用。
+    let format = preferred_effect_format();
+    if format != 0 {
+        let effect = if moving {
+            DROPEFFECT_MOVE.0
+        } else {
+            DROPEFFECT_COPY.0
+        };
+        if let Ok(effect_global) = alloc_hglobal(&effect.to_le_bytes()) {
+            if unsafe { SetClipboardData(format as u32, Some(HANDLE(effect_global.0))) }.is_err() {
+                free_hglobal(effect_global);
+            }
         }
     }
+    Ok(())
 }
 
 // ---------------- 默认程序打开 ----------------
@@ -154,6 +213,16 @@ pub fn open_path(path: &Path) -> Result<(), ShellError> {
     } else {
         Ok(())
     }
+}
+
+// ---------------- 在资源管理器中显示 ----------------
+
+pub fn reveal_in_explorer(path: &Path) -> Result<(), ShellError> {
+    std::process::Command::new("explorer.exe")
+        .arg(format!("/select,{}", path.display()))
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| ShellError::Os(format!("打开资源管理器失败：{e}")))
 }
 
 // ---------------- OLE 拖拽 ----------------
@@ -197,6 +266,24 @@ pub mod drag {
         }
     }
 
+    fn effect_format() -> u16 {
+        super::preferred_effect_format()
+    }
+
+    fn effect_format_etc() -> Option<FORMATETC> {
+        let format = effect_format();
+        if format == 0 {
+            return None;
+        }
+        Some(FORMATETC {
+            cfFormat: format,
+            ptd: std::ptr::null_mut(),
+            dwAspect: DVASPECT_CONTENT.0,
+            lindex: -1,
+            tymed: TYMED_HGLOBAL.0 as u32,
+        })
+    }
+
     fn paths_from_object(object: &IDataObject) -> Option<Vec<PathBuf>> {
         let format = hdrop_format();
         let mut medium = unsafe { object.GetData(&format).ok()? };
@@ -206,18 +293,49 @@ pub mod drag {
         Some(paths)
     }
 
+    /// 读取拖拽源声明的 Preferred DropEffect；true = 移动。
+    fn moving_from_object(object: &IDataObject) -> Option<bool> {
+        let format = effect_format_etc()?;
+        let mut medium = unsafe { object.GetData(&format).ok()? };
+        let hglobal = unsafe { medium.u.hGlobal };
+        let ptr = unsafe { GlobalLock(hglobal) } as *const u32;
+        let moving = if ptr.is_null() {
+            None
+        } else {
+            Some(unsafe { *ptr } & DROPEFFECT_MOVE.0 != 0)
+        };
+        if !ptr.is_null() {
+            let _ = unsafe { GlobalUnlock(hglobal) };
+        }
+        unsafe { ReleaseStgMedium(&mut medium) };
+        moving
+    }
+
     #[implement(IDataObject)]
     struct FileDataObject {
         paths: Vec<PathBuf>,
+        moving: bool,
     }
 
     impl IDataObject_Impl for FileDataObject_Impl {
         fn GetData(&self, pformatetcin: *const FORMATETC) -> WinResult<STGMEDIUM> {
             let format = unsafe { &*pformatetcin };
-            if format.cfFormat != CF_HDROP || format.tymed & (TYMED_HGLOBAL.0 as u32) == 0 {
+            if format.tymed & (TYMED_HGLOBAL.0 as u32) == 0 {
                 return Err(DV_E_FORMATETC.into());
             }
-            let hglobal = alloc_hglobal(&encode_hdrop(&self.paths))?;
+            let bytes = if format.cfFormat == CF_HDROP {
+                encode_hdrop(&self.paths)
+            } else if format.cfFormat == effect_format() && format.cfFormat != 0 {
+                let effect = if self.moving {
+                    DROPEFFECT_MOVE.0
+                } else {
+                    DROPEFFECT_COPY.0
+                };
+                effect.to_le_bytes().to_vec()
+            } else {
+                return Err(DV_E_FORMATETC.into());
+            };
+            let hglobal = alloc_hglobal(&bytes)?;
             Ok(STGMEDIUM {
                 tymed: TYMED_HGLOBAL.0 as u32,
                 u: STGMEDIUM_0 { hGlobal: hglobal },
@@ -235,7 +353,10 @@ pub mod drag {
 
         fn QueryGetData(&self, pformatetc: *const FORMATETC) -> HRESULT {
             let format = unsafe { &*pformatetc };
-            if format.cfFormat == CF_HDROP && format.tymed & (TYMED_HGLOBAL.0 as u32) != 0 {
+            let supported = format.tymed & (TYMED_HGLOBAL.0 as u32) != 0
+                && (format.cfFormat == CF_HDROP
+                    || (effect_format() != 0 && format.cfFormat == effect_format()));
+            if supported {
                 HRESULT(0)
             } else {
                 DV_E_FORMATETC
@@ -263,7 +384,11 @@ pub mod drag {
             if dwdirection != DATADIR_GET.0 as u32 {
                 return Err(E_NOTIMPL.into());
             }
-            unsafe { SHCreateStdEnumFmtEtc(&[hdrop_format()]) }
+            let mut formats = vec![hdrop_format()];
+            if let Some(effect) = effect_format_etc() {
+                formats.push(effect);
+            }
+            unsafe { SHCreateStdEnumFmtEtc(&formats) }
         }
 
         fn DAdvise(
@@ -309,8 +434,17 @@ pub mod drag {
 
     #[implement(IDropTarget)]
     struct DropTarget {
-        handler: Arc<dyn Fn(Vec<PathBuf>, bool) + Send + Sync>,
+        hwnd: HWND,
+        handler: Arc<dyn Fn(Vec<PathBuf>, bool, i32, i32) + Send + Sync>,
         pending: Mutex<Vec<PathBuf>>,
+    }
+
+    fn client_point(hwnd: HWND, pt: &POINTL) -> (i32, i32) {
+        let mut point = POINT { x: pt.x, y: pt.y };
+        unsafe {
+            let _ = ScreenToClient(hwnd, &mut point);
+        }
+        (point.x, point.y)
     }
 
     impl DropTarget {
@@ -375,7 +509,7 @@ pub mod drag {
             &self,
             pdataobj: Ref<IDataObject>,
             grfkeystate: MODIFIERKEYS_FLAGS,
-            _pt: &POINTL,
+            pt: &POINTL,
             pdweffect: *mut DROPEFFECT,
         ) -> WinResult<()> {
             let mut paths = self.take_pending();
@@ -385,8 +519,11 @@ pub mod drag {
                 }
             }
 
-            // 默认复制；按住 Shift 改为移动（与资源管理器习惯一致）。
-            let moving = grfkeystate.contains(MK_SHIFT);
+            // 拖拽源声明了 Preferred DropEffect 就按它执行；否则退回 Shift=移动。
+            let moving = pdataobj
+                .as_ref()
+                .and_then(moving_from_object)
+                .unwrap_or_else(|| grfkeystate.contains(MK_SHIFT));
             let effect = if paths.is_empty() {
                 DROPEFFECT_NONE
             } else if moving {
@@ -400,9 +537,10 @@ pub mod drag {
 
             if !paths.is_empty() {
                 let handler = self.handler.clone();
+                let (x, y) = client_point(self.hwnd, pt);
                 // 不能把 panic 展开进 OLE 的调用栈。
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    handler(paths, moving);
+                    handler(paths, moving, x, y);
                 }));
             }
             Ok(())
@@ -411,10 +549,11 @@ pub mod drag {
 
     pub fn register_drop_target(
         hwnd: isize,
-        handler: Arc<dyn Fn(Vec<PathBuf>, bool) + Send + Sync>,
+        handler: Arc<dyn Fn(Vec<PathBuf>, bool, i32, i32) + Send + Sync>,
     ) -> Result<DropRegistration, ShellError> {
         let hwnd = HWND(hwnd as *mut c_void);
         let target: IDropTarget = DropTarget {
+            hwnd,
             handler,
             pending: Mutex::new(Vec::new()),
         }
@@ -430,12 +569,14 @@ pub mod drag {
         _hwnd: isize,
         paths: &[PathBuf],
         allow_move: bool,
+        moving: bool,
     ) -> Result<DropEffect, ShellError> {
         if paths.is_empty() {
             return Ok(DropEffect::None);
         }
         let data: IDataObject = FileDataObject {
             paths: paths.to_vec(),
+            moving,
         }
         .into();
         let source: IDropSource = FileDropSource.into();

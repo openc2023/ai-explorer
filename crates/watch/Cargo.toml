@@ -1,0 +1,10 @@
+[package]
+name = "watch"
+description = "文件系统监视：基于 notify，提供目录修订号与事件订阅；按需启动，可注销"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+notify = "9"

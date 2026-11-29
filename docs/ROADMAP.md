@@ -47,25 +47,27 @@
 | 刷新 / 排序后保持选中项与滚动位置 | ✅ 代码；GUI 未实测 |
 | 界面快捷键：Delete 删除（进回收站）、Shift+Delete 永久删除、F2 重命名、Ctrl+C/Ctrl+V 剪贴板 | ✅ 代码完成，GUI 未实机验证 |
 | 删除进**系统回收站**（自建 `$I`/`$R`，资源管理器可见可还原）；不可写时退回私有回收区 | ✅ 格式单元测试；真实写入待用户在普通终端跑 `recycle_probe` 验证 |
-| **系统剪贴板**（`crates/shell`）：CF_HDROP 读写、多文件、宽字符路径；Ctrl+C 同步写、Ctrl+V 优先读；粘贴统一提交传输引擎 | ✅ 2 个格式测试；Tauri 命令 `clipboard_read_files`/`clipboard_write_files`/`paste_paths`；未读 Preferred DropEffect（外部"剪切"按复制处理）；GUI 未实机验证 |
-| **OLE 拖拽**：`IDropTarget` 注册到主窗口（拖入），`DoDragDrop` + 自实现 `IDataObject`/`IDropSource`（拖出，CF_HDROP） | ✅ 编译通过；拖入落点是最近列出的目录（不支持按行投放），拖出依赖行上手势；真实 Explorer 互拖必须桌面实机验证 |
-| **冲突策略**：询问 / 覆盖 / 跳过 / 重命名；`ask` 返回冲突清单，由 UI 选择后重提 | ✅ 策略 2 测试 + `paste_paths` 分支；拖入用命令设置的策略（默认改名），GUI 设置项与询问对话框未实机验证 |
+| **系统剪贴板**（`crates/shell`）：CF_HDROP 读写、多文件、宽字符路径、Preferred DropEffect（复制/剪切）；Ctrl+C/X 写、Ctrl+V 优先读；粘贴失败自动恢复剪切状态 | ✅ 格式测试；Tauri 命令 `clipboard_read`/`clipboard_write_files`/`paste_paths`；GUI 未实机验证 |
+| **OLE 拖拽**：`IDropTarget` 注册到主窗口（拖入）、`DoDragDrop` + 自实现 `IDataObject`/`IDropSource`（拖出）；可见文件夹行矩形上报，支持直接投放到文件夹行；读写 Preferred DropEffect | ✅ 编译通过；真实 Explorer 互拖与按行投放必须桌面实机验证 |
+| **冲突策略**：询问 / 覆盖 / 跳过 / 重命名；粘贴与拖入都支持，`ask` 冲突挂起等 UI 选择后重提；设置项可配置拖入策略 | ✅ 策略测试 + 拖入挂起队列；GUI 未实机验证 |
 | 撤销历史 | ⚠️ 单步栈：重命名/删除/复制/移动/批量重命名可撤销；未做完整操作日志 |
-| **收藏与最近访问**（`crates/prefs`）：JSON 原子写入、大小写不敏感去重、历史 50 条上限；侧栏分组、Ctrl+D、右键收藏、清空历史 | ✅ 4 测试；GUI 未实机验证 |
-| **应用内右键菜单**：文件/空白区不同菜单，打开、复制/剪切/粘贴、重命名、批量重命名、删除、收藏、复制路径、搜索、刷新 | ✅ 代码完成；GUI 未实机验证 |
+| **收藏与最近访问**（`crates/prefs`）：收藏分组、JSON 原子写入、大小写不敏感去重、历史 50 条；侧栏分组、Ctrl+D、右键收藏到分组、清空历史 | ✅ 5 测试；GUI 未实机验证 |
+| **前进 / 后退**：每窗口导航栈（100 条），Alt+←/→ 与工具栏按钮，不污染“最近访问”列表 | ✅ 代码完成；无头 DOM 断言按钮存在；GUI 未实机验证 |
+| **应用内右键菜单**：打开、新标签、复制/剪切/粘贴（含粘贴到指定文件夹）、重命名/批量、删除、收藏/分组、复制路径、资源管理器显示、属性、搜索、刷新、全选 | ✅ 代码完成；GUI 未实机验证 |
 | **多选**：Ctrl+点击、Shift+范围、Ctrl+A，批量删除/复制/剪切/重命名；状态栏显示已选数量 | ✅ 无头 DOM 断言（选中 2 项、菜单含批量重命名）；GUI 未实机验证 |
 | **批量重命名**（`crates/rename`）：模板 `{name}/{ext}/{n}`、编号、查找替换、大小写、保留扩展名；两阶段临时名支持交换，失败回滚，可反向撤销 | ✅ 6 测试；GUI 对话框未实机验证 |
-| **文件名搜索**（`crates/search`）：递归、子串/通配符、隐藏项开关、深度/结果上限、可取消；走 `Index` 后台池，结果流式轮询 | ✅ 6 测试；GUI 搜索面板未实机验证 |
-| **缩略图**（`crates/thumbs`）：Windows 外壳 `IShellItemImageFactory` → RGBA → PNG，按 mtime 失效 LRU；行内异步加载（并发 4，失败回退类型徽标） | ✅ 2 测试（含真实系统缩略图）；GUI 未实机验证 |
-| **默认程序打开**：`ShellExecuteW`，双击/Enter/右键"打开"文件；目录仍在本程序内导航 | ✅ 代码完成；GUI 未实机验证 |
-| 空格快速预览：文本前缀（64KB、UTF-8 边界、二进制识别）+ 图片内嵌（data URL，8MB 上限） | ✅ 后端 8 测试通过；面板交互未在 GUI 实机验证 |
-| 目录自动刷新（2s 轮询目录 mtime，命中才重载并保住选中项） | ✅ 代码完成；后端 `dir_stamp` 有测试，界面未实机验证 |
+| **文件名搜索**（`crates/search` + `crates/index`）：后台索引、内存查询、增量更新、子串/通配符、隐藏项开关、结果上限；首建索引落盘缓存 | ✅ search 6 + index 5 测试；GUI 搜索面板未实机验证 |
+| **文件监视**（`crates/watch`，notify）：目录修订号驱动自动刷新，递归监视驱动索引增量；不可用时回退目录 mtime 轮询 | ✅ 3 测试；GUI 未实机验证 |
+| **缩略图**（`crates/thumbs`）：系统外壳缩略图 → PNG，内存 + 磁盘缓存（按 mtime 失效、容量上限），异步解码，滚出可视区取消排队 | ✅ 4 测试（含真实系统缩略图与磁盘缓存）；GUI 未实机验证 |
+| **默认程序打开 / 资源管理器定位**：`ShellExecuteW` 打开文件，`explorer /select` 定位；右键“属性”显示汇总信息 | ✅ 代码完成；GUI 未实机验证 |
+| 空格快速预览：文本前缀（64KB、UTF-8 边界、二进制识别）+ 图片内嵌（data URL，8MB 上限）+ 插件专业格式预览扩展点 | ✅ 内置后端测试；插件扩展 1 个真实子进程测试；GUI 未实机验证 |
+| 目录自动刷新（notify 事件修订号，800ms 比较一次；监视不可用退回 mtime 轮询） | ✅ 后端 `watch` 3 测试 + 前端轮询；GUI 未实机验证 |
 | 可编辑地址栏（Ctrl+L / 双击面包屑）、显示隐藏文件（Ctrl+H） | ✅ 代码完成，GUI 未实机验证 |
-| **插件宿主 MVP**（`crates/plugin`）：发现、清单校验、api_version、独立进程、权限（作用域 + 宿主代读）、超时杀进程、崩溃隔离、启用禁用持久化 | ✅ 10 个真实子进程测试 |
+| **插件宿主 MVP**（`crates/plugin`）：发现、清单校验、api_version、独立进程、权限（作用域 + 宿主代读）、超时杀进程、崩溃隔离、启用禁用持久化、`contributes.previews` 专业格式预览扩展 | ✅ 11 个真实子进程测试 |
 | 插件已接 Tauri：`plugins_list` / `plugin_invoke` / `plugin_set_enabled` | ✅ 编译通过；GUI 插件面板未做 |
 | 外观可配置：字体（等宽/无衬线）、字号、行高、图标尺寸、侧栏宽度、主题、视图 | ✅ 设置面板（Ctrl+,）持久化；GUI 未实机验证 |
 | 崩溃恢复（journal） | ⬜ |
-| **统一任务调度**（`crates/task`）：资源类隔离池、交互优先、按类队列上限、worker 空闲超时回收与 submit 补建、全局并发预算、排队取消、进度通道、超时不强杀（遗弃记账）、饱和快速失败 | ✅ 12 测试；`LocalIo` 命令经 `run_in_pool` 接入；远程/预览/索引/插件池尚无产品调用 |
+| **统一任务调度**（`crates/task`）：资源类隔离池、交互优先、按类队列上限、worker 空闲超时回收与 submit 补建、全局并发预算、排队取消、进度通道、超时不强杀（遗弃记账）、饱和快速失败 | ✅ 12 测试；`LocalIo`/`RemoteIo`/`Preview`/`Index` 池均已接入命令 |
 | **路径分类与池隔离**（`crates/platform`）：UNC / `\\?\UNC` / `DRIVE_REMOTE`（映射网络盘）/ `DRIVE_REMOVABLE`（U 盘）→ `RemoteIo`，固定盘/光驱/设备路径/相对路径 → `LocalIo` | ✅ 9 测试（platform 8 + 桌面 1）；`list_dir` 已按类提交，真实网络盘与慢速 U 盘需桌面环境实测 |
 | **传输引擎**（`crates/transfer`）：单文件/目录树传输、进度事件、暂停/恢复、取消无残留、Skip/Overwrite/Rename、SHA-256、`.part` 临时文件、覆盖时先校验临时文件再原子替换 | ✅ 37 测试；已接 Tauri 传输命令；远程 provider 未接 |
 | **Windows 句柄保护**：`CreateFileW` 以 `FILE_SHARE_READ` 打开源并申请 `DELETE`；复制、SHA-256 复核、删除（`FILE_DISPOSITION_INFO`）都走同一句柄；打不开/删不掉时源与旧目标都保留 | ✅ 2 单元 + 3 集成测试（独占源、日志幂等） |

@@ -1252,6 +1252,46 @@ button:focus-visible,
   color: var(--accent);
 }
 
+.fav-group-label {
+  padding: 6px 8px 2px;
+  font: 10px var(--sans);
+  color: var(--fg-faint);
+  letter-spacing: 0.04em;
+}
+
+.props-dialog {
+  width: min(560px, 90vw);
+}
+
+.props-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--line-soft);
+  font: 12px var(--sans);
+}
+
+.props-line span:last-child {
+  color: var(--fg-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.props-list {
+  max-height: 240px;
+  overflow: auto;
+  margin: 8px 0 4px;
+}
+
+.props-list .props-line {
+  border-bottom: 0;
+  padding: 2px 0;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
 .muted {
   color: var(--fg-faint);
 }
