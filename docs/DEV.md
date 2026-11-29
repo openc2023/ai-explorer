@@ -133,7 +133,9 @@ ai-explorer/
 | `C:\$Recycle.Bin\<SID>` | OK | 未测 | ACCESS_DENIED |
 | 工作区 `ai-explorer\tmp` | OK | OK | OK |
 
-结论：**不是所有子进程都被限制，而是未签名的自有二进制被应用控制/沙箱策略限制**（同类问题在 DeskScope 表现为 Low IL）。
+**实测事实**：同一会话里，pwsh（签名）与 node（签名）可以写 Desktop / Windows\Temp / $Recycle.Bin；本项目编译出的未签名 exe 对同一路径得到 ACCESS_DENIED，只能写工作区。`Get-Process` 读不出子进程完整性级别，因此尚未取得“该 exe 为 Low IL”的直接证据。
+
+**原因推断（未证实）**：可能是应用控制/签名策略，或宿主对未知可执行文件施加的受限令牌；与 DeskScope 的 Low IL 现象同类，但未必同因。要证实需管理员侧工具（Process Explorer，或在子进程内跑 `whoami /groups`）或 ETW 审计。
 
 由此确定两条硬规则：
 

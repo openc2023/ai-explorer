@@ -659,3 +659,250 @@ impl Engine {
         Ok(Transfer { id, handle, events: rx, control })
     }
 }
+
+// ---------------- 目录移动：两阶段（复制校验 → 删源） ----------------
+
+#[derive(Debug, Clone)]
+pub struct MoveSpec {
+    pub src: PathBuf,
+    pub dst: PathBuf,
+    pub verify: bool,
+    /// 强制走两阶段（测试用；同卷默认 rename 快路径）。
+    pub force_two_phase: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MoveEntry {
+    pub rel: String,
+    pub size: u64,
+    pub mtime_ms: i64,
+    pub copied: bool,
+    pub verified: bool,
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MoveJournal {
+    pub src_root: String,
+    pub dst_root: String,
+    pub verify: bool,
+    /// copy | delete
+    pub phase: String,
+    pub entries: Vec<MoveEntry>,
+}
+
+fn journal_path(dst: &Path) -> PathBuf {
+    dst.join(".ae-move-journal.json")
+}
+
+fn save_move_journal(path: &Path, journal: &MoveJournal) -> Result<(), String> {
+    let tmp = path.with_extension("json.tmp");
+    let text = serde_json::to_string_pretty(journal).map_err(|e| e.to_string())?;
+    fs::write(&tmp, text).map_err(|e| format!("写移动记录：{e}"))?;
+    fs::rename(&tmp, path).map_err(|e| format!("提交移动记录：{e}"))
+}
+
+fn load_move_journal(path: &Path) -> Result<MoveJournal, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("读取移动记录：{e}"))?;
+    serde_json::from_str(&text).map_err(|e| format!("解析移动记录：{e}"))
+}
+
+/// 第一阶段：复制 + 校验，写持久化记录。失败时源目录完整保留。
+pub fn move_copy_phase(
+    spec: &MoveSpec,
+    cancel: &Cancel,
+    control: &Control,
+    mut progress: impl FnMut(u64, Option<u64>),
+) -> Result<PathBuf, String> {
+    let src = canonical_or_parent(&spec.src);
+    let dst = canonical_or_parent(&spec.dst);
+    if !src.is_dir() {
+        return Err("源必须是目录".into());
+    }
+    if dst.starts_with(&src) {
+        return Err("目标目录不能位于源目录内部".into());
+    }
+
+    let files = collect_files(&src)?;
+    let total: u64 = files.iter().map(|(_, size, _)| *size).sum();
+    fs::create_dir_all(&dst).map_err(|e| format!("创建目标目录：{e}"))?;
+
+    let jpath = journal_path(&dst);
+    // 允许从已有记录继续复制（崩溃恢复）。
+    let mut journal = load_move_journal(&jpath).unwrap_or(MoveJournal {
+        src_root: src.to_string_lossy().into_owned(),
+        dst_root: dst.to_string_lossy().into_owned(),
+        verify: spec.verify,
+        phase: "copy".into(),
+        entries: Vec::new(),
+    });
+
+    let mut done: u64 = 0;
+    for (rel, size, mtime) in files {
+        let rel_key = rel.to_string_lossy().replace('\\', "/");
+        let target = dst.join(&rel);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建子目录：{e}"))?;
+        }
+
+        if let Some(existing) = journal.entries.iter().find(|e| e.rel == rel_key) {
+            let same = target.exists()
+                && fs::metadata(&target).map(|m| m.len() == size).unwrap_or(false);
+            if existing.copied && existing.verified && same {
+                done += size;
+                progress(done, Some(total));
+                continue;
+            }
+        }
+        if target.exists() {
+            fs::remove_file(&target)
+                .map_err(|e| format!("清理未完成的目标失败：{}：{e}", target.display()))?;
+        }
+
+        copy_file_to(&src.join(&rel), &target, spec.verify, cancel, control, |n| {
+            progress(done + n, Some(total));
+        })?;
+
+        let meta = fs::metadata(&target).map_err(|e| format!("读取目标：{e}"))?;
+        if meta.len() != size {
+            return Err(format!("目标大小不一致：{}", target.display()));
+        }
+
+        done += size;
+        progress(done, Some(total));
+
+        journal.entries.retain(|e| e.rel != rel_key);
+        journal.entries.push(MoveEntry {
+            rel: rel_key,
+            size,
+            mtime_ms: mtime,
+            copied: true,
+            verified: true,
+            deleted: false,
+        });
+        save_move_journal(&jpath, &journal)?;
+    }
+
+    journal.phase = "delete".into();
+    save_move_journal(&jpath, &journal)?;
+    Ok(jpath)
+}
+
+/// 第二阶段：逐个再校验目标，然后删源；任何一项失败立即停止，源保留。
+pub fn finish_move(
+    journal_path: &Path,
+    cancel: &Cancel,
+    progress: impl FnMut(u64, Option<u64>),
+) -> Result<(), String> {
+    let mut journal = load_move_journal(journal_path)?;
+    let src_root = PathBuf::from(&journal.src_root);
+    let dst_root = PathBuf::from(&journal.dst_root);
+
+    let total: u64 = journal.entries.iter().map(|e| e.size).sum();
+    let mut done: u64 = 0;
+    let mut progress = progress;
+
+    for i in 0..journal.entries.len() {
+        if journal.entries[i].deleted {
+            done += journal.entries[i].size;
+            progress(done, Some(total));
+            continue;
+        }
+        if cancel.is_cancelled() {
+            return Err("cancelled".into());
+        }
+
+        let target = dst_root.join(journal.entries[i].rel.replace('/', "\\"));
+        let meta = match fs::metadata(&target) {
+            Ok(m) => m,
+            Err(_) => return Err(format!("目标缺失，停止删除源：{}", target.display())),
+        };
+        if meta.len() != journal.entries[i].size {
+            return Err(format!("目标大小变化，停止删除源：{}", target.display()));
+        }
+        if journal.verify {
+            verify_files(&src_root.join(journal.entries[i].rel.replace('/', "\\")), &target)
+                .map_err(|e| format!("目标校验失败，停止删除源：{e}"))?;
+        }
+
+        fs::remove_file(src_root.join(journal.entries[i].rel.replace('/', "\\")))
+            .map_err(|e| format!("删除源文件失败，已停止：{e}"))?;
+        journal.entries[i].deleted = true;
+        save_move_journal(journal_path, &journal)?;
+        done += journal.entries[i].size;
+        progress(done, Some(total));
+    }
+
+    // 源目录按深度倒序清理空目录，最后删除根。
+    remove_empty_dirs(&src_root);
+    let _ = fs::remove_dir(&src_root);
+    let _ = fs::remove_file(journal_path);
+    Ok(())
+}
+
+fn remove_empty_dirs(root: &Path) {
+    fn walk(dir: &Path, depth: usize) {
+        if depth > 128 {
+            return;
+        }
+        if let Ok(rd) = fs::read_dir(dir) {
+            for entry in rd.flatten() {
+                if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                    walk(&entry.path(), depth + 1);
+                }
+            }
+        }
+        let _ = fs::remove_dir(dir);
+    }
+    walk(root, 0);
+}
+
+/// 两阶段移动：同卷且目标不存在时走 rename 快路径，否则复制校验后删源。
+pub fn move_tree(
+    spec: &MoveSpec,
+    cancel: &Cancel,
+    control: &Control,
+    progress: impl FnMut(u64, Option<u64>),
+) -> Result<PathBuf, String> {
+    let src = canonical_or_parent(&spec.src);
+    let dst = canonical_or_parent(&spec.dst);
+
+    if !spec.force_two_phase && !dst.exists() {
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent).ok();
+        }
+        match fs::rename(&src, &dst) {
+            Ok(()) => return Ok(dst),
+            Err(e) if e.raw_os_error() == Some(17) => {}
+            Err(_) => {}
+        }
+    }
+
+    let journal = move_copy_phase(spec, cancel, control, progress)?;
+    finish_move(&journal, cancel, |_, _| {})?;
+    Ok(dst)
+}
+
+/// 崩溃恢复入口：读记录，复制未完成的项，再执行删除阶段。
+pub fn resume_move(
+    journal_path: &Path,
+    cancel: &Cancel,
+    control: &Control,
+) -> Result<(), String> {
+    let journal = load_move_journal(journal_path)?;
+    if journal.phase == "copy" {
+        let src = PathBuf::from(&journal.src_root);
+        let dst = PathBuf::from(&journal.dst_root);
+        let spec = MoveSpec {
+            src,
+            dst,
+            verify: journal.verify,
+            force_two_phase: true,
+        };
+        let j = move_copy_phase(&spec, cancel, control, |_, _| {})?;
+        finish_move(&j, cancel, |_, _| {})?;
+        Ok(())
+    } else {
+        finish_move(journal_path, cancel, |_, _| {})
+    }
+}

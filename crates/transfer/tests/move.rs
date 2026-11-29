@@ -1,0 +1,152 @@
+//! 目录移动：两阶段、失败保留源、崩溃恢复、目标篡改阻断删源。
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use task::Cancel;
+use transfer::{
+    finish_move, move_copy_phase, move_tree, resume_move, Control, MoveSpec,
+};
+
+fn scratch(tag: &str) -> PathBuf {
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = base.join(format!("move-{tag}-{nanos}"));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn spec(src: &Path, dst: &Path, force: bool) -> MoveSpec {
+    MoveSpec {
+        src: src.to_path_buf(),
+        dst: dst.to_path_buf(),
+        verify: true,
+        force_two_phase: force,
+    }
+}
+
+fn tree(dir: &Path) -> (PathBuf, PathBuf) {
+    let src = dir.join("src");
+    let dst = dir.join("dst");
+    fs::create_dir_all(src.join("sub")).unwrap();
+    fs::write(src.join("a.txt"), b"alpha").unwrap();
+    fs::write(src.join("sub/b.txt"), b"beta").unwrap();
+    (src, dst)
+}
+
+#[test]
+fn two_phase_move_moves_everything() {
+    let dir = scratch("ok");
+    let (src, dst) = tree(&dir);
+
+    let out = move_tree(&spec(&src, &dst, true), &Cancel::new(), &Control::default(), |_, _| {})
+        .expect("move");
+
+    assert_eq!(out, dst.canonicalize().unwrap_or(dst.clone()));
+    assert_eq!(fs::read(dst.join("a.txt")).unwrap(), b"alpha");
+    assert_eq!(fs::read(dst.join("sub/b.txt")).unwrap(), b"beta");
+    assert!(!src.exists(), "源目录应已删除");
+    assert!(!dst.join(".ae-move-journal.json").exists(), "记录应清理");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn same_volume_fast_path_renames() {
+    let dir = scratch("rename");
+    let (src, dst) = tree(&dir);
+
+    move_tree(&spec(&src, &dst, false), &Cancel::new(), &Control::default(), |_, _| {}).unwrap();
+
+    assert!(!src.exists());
+    assert_eq!(fs::read(dst.join("sub/b.txt")).unwrap(), b"beta");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn copy_failure_keeps_source_complete() {
+    let dir = scratch("fail");
+    let (src, dst) = tree(&dir);
+    // 用文件占住 dst/sub，让复制阶段在创建子目录时失败。
+    fs::create_dir_all(&dst).unwrap();
+    fs::write(dst.join("sub"), b"blocker").unwrap();
+
+    let err = move_tree(&spec(&src, &dst, true), &Cancel::new(), &Control::default(), |_, _| {})
+        .unwrap_err();
+    assert!(!err.is_empty());
+
+    assert!(src.join("a.txt").exists(), "源文件必须完整保留");
+    assert!(src.join("sub/b.txt").exists(), "源子文件必须完整保留");
+    assert_eq!(fs::read(src.join("a.txt")).unwrap(), b"alpha");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn resume_after_copy_phase_deletes_sources() {
+    let dir = scratch("resume");
+    let (src, dst) = tree(&dir);
+
+    let journal = move_copy_phase(
+        &spec(&src, &dst, true),
+        &Cancel::new(),
+        &Control::default(),
+        |_, _| {},
+    )
+    .expect("copy phase");
+
+    // 模拟此刻崩溃：源仍在，目标已完整，记录处于 delete 阶段。
+    assert!(src.exists());
+    assert!(dst.join("a.txt").exists());
+
+    resume_move(&journal, &Cancel::new(), &Control::default()).expect("resume");
+
+    assert!(!src.exists(), "恢复后应完成删源");
+    assert_eq!(fs::read(dst.join("sub/b.txt")).unwrap(), b"beta");
+    assert!(!journal.exists(), "记录应清理");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn tampered_target_blocks_source_deletion() {
+    let dir = scratch("tamper");
+    let (src, dst) = tree(&dir);
+
+    let journal = move_copy_phase(
+        &spec(&src, &dst, true),
+        &Cancel::new(),
+        &Control::default(),
+        |_, _| {},
+    )
+    .expect("copy phase");
+
+    // 同大小、不同内容的篡改：必须被 SHA-256 拦住。
+    fs::write(dst.join("a.txt"), b"ALPHA").unwrap();
+
+    let err = resume_move(&journal, &Cancel::new(), &Control::default()).unwrap_err();
+    assert!(err.contains("校验"), "实际错误：{err}");
+
+    assert!(src.join("a.txt").exists(), "校验失败不得删除源文件");
+    assert!(src.join("sub/b.txt").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn finish_phase_reports_missing_target() {
+    let dir = scratch("missing");
+    let (src, dst) = tree(&dir);
+    let journal = move_copy_phase(
+        &spec(&src, &dst, true),
+        &Cancel::new(),
+        &Control::default(),
+        |_, _| {},
+    )
+    .unwrap();
+
+    fs::remove_file(dst.join("a.txt")).unwrap();
+    let err = finish_move(&journal, &Cancel::new(), |_, _| {}).unwrap_err();
+    assert!(err.contains("目标缺失"), "实际错误：{err}");
+    assert!(src.join("a.txt").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
