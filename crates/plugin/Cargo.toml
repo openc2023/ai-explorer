@@ -1,0 +1,11 @@
+[package]
+name = "plugin"
+description = "插件宿主：发现、清单、API 版本、权限、超时、故障隔离"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }

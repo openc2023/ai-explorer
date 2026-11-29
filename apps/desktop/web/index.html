@@ -17,7 +17,10 @@
         <div class="section-label">位置</div>
         <div class="places" id="places"></div>
         <div class="sidebar-foot">
-          <div class="themes" id="themes"></div>
+          <div class="theme-row">
+            <div class="themes" id="themes"></div>
+            <button class="settings-btn" id="settings-open" title="设置 (Ctrl+,)">⚙</button>
+          </div>
           <div class="path" id="env"></div>
         </div>
       </aside>
@@ -30,6 +33,10 @@
     </div>
 
     <div class="toast hidden" id="toast"></div>
+
+    <div class="settings hidden" id="settings">
+      <div class="settings-card" id="settings-card"></div>
+    </div>
 
     <aside class="preview hidden" id="preview">
       <div class="preview-head">

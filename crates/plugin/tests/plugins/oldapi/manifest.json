@@ -1,0 +1,16 @@
+{
+  "id": "oldapi",
+  "name": "Future API Plugin",
+  "version": "2.0.0",
+  "description": "声明了宿主不支持的 api_version",
+  "api_version": 99,
+  "runtime": "external-process",
+  "activation": "on-demand",
+  "entry": "main.js",
+  "command": "node",
+  "args": ["main.js"],
+  "permissions": [],
+  "contributes": {
+    "commands": [{ "id": "hello", "title": "Hello" }]
+  }
+}

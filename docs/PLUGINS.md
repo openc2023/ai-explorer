@@ -1,5 +1,15 @@
 # 插件体系
 
+> **实现状态（2026-11-29）**
+>
+> ✅ 已实现（`crates/plugin`，10 个真实子进程测试）：插件发现、清单解析与校验（id 字符集 /
+> `entry` 防穿越 / `runtime`）、`api_version` 校验、独立进程、权限校验（`filesystem.read` +
+> 作用域）、宿主代读文件、超时杀进程、崩溃隔离、启用/禁用持久化、Tauri 命令
+> （`plugins_list` / `plugin_invoke` / `plugin_set_enabled`）。
+>
+> ⬜ 未实现：常驻进程池、共享内存大载荷、清单签名、权限授予 UI、插件面板、非 command 类型
+> （Preview/Storage 等仍只有规格）。示例插件在 `crates/plugin/tests/plugins/`。
+
 目标：**核心保持轻量稳定，功能靠插件无限扩展，增功能不改核心。** 可以理解为文件管理器领域的 VS Code 式架构，但不照搬 Electron——不为了插件化把每个文件操作都塞进 IPC。
 
 ## 1. 三条设计底线

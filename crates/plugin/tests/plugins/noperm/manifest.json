@@ -1,0 +1,16 @@
+{
+  "id": "noperm",
+  "name": "No Permission Plugin",
+  "version": "1.0.0",
+  "description": "声明了命令但没有 filesystem.read 权限",
+  "api_version": 1,
+  "runtime": "external-process",
+  "activation": "on-demand",
+  "entry": "main.js",
+  "command": "node",
+  "args": ["main.js"],
+  "permissions": [],
+  "contributes": {
+    "commands": [{ "id": "count", "title": "统计文本" }]
+  }
+}

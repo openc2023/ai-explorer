@@ -1,0 +1,16 @@
+{
+  "id": "crash",
+  "name": "Crashing Plugin",
+  "version": "1.0.0",
+  "description": "启动即异常退出，用于验证故障隔离",
+  "api_version": 1,
+  "runtime": "external-process",
+  "activation": "on-demand",
+  "entry": "main.js",
+  "command": "node",
+  "args": ["main.js"],
+  "permissions": [],
+  "contributes": {
+    "commands": [{ "id": "boom", "title": "崩溃" }]
+  }
+}

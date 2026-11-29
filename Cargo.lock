@@ -22,6 +22,7 @@ name = "ai-explorer-desktop"
 version = "0.1.0"
 dependencies = [
  "ops",
+ "plugin",
  "serde",
  "serde_json",
  "tauri",
@@ -2289,6 +2290,14 @@ dependencies = [
  "quick-xml",
  "serde",
  "time",
+]
+
+[[package]]
+name = "plugin"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

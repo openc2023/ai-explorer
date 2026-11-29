@@ -10,6 +10,15 @@
   --sans: "Inter", "Segoe UI Variable Text", "Microsoft YaHei UI", system-ui, sans-serif;
   --radius: 5px;
 
+  /* 可配置的界面尺寸（设置面板会覆盖这些） */
+  --ui-font: var(--mono);
+  --name-size: 12px;
+  --meta-size: 11px;
+  --icon-w: 18px;
+  --icon-h: 14px;
+  --icon-font: 7px;
+  --sidebar-w: 220px;
+
   /* 文件类型令牌（每个主题可单独调，保证在各自背景上可读） */
   --t-dir: #5b9bff;
   --t-code: #7cc4ff;
@@ -24,6 +33,7 @@
   --t-font: #a9e3d8;
   --t-exe: #ff6b6b;
   --t-other: #8b97a6;
+  --scrim: rgba(0, 0, 0, 0.55);
 }
 
 /* ---------- 主题：night（默认） ---------- */
@@ -203,7 +213,7 @@ body {
 
 .app {
   display: grid;
-  grid-template-columns: 220px 1fr;
+  grid-template-columns: var(--sidebar-w) 1fr;
   height: 100%;
 }
 
@@ -292,6 +302,12 @@ body {
 }
 
 .themes {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.theme-row {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -596,8 +612,8 @@ body {
   white-space: nowrap;
   cursor: default;
   border-left: 2px solid transparent;
-  font-family: var(--mono);
-  font-size: 12px;
+  font-family: var(--ui-font);
+  font-size: var(--name-size);
 }
 
 .row:hover {
@@ -622,7 +638,8 @@ body {
 
 .row .mtime,
 .row .size {
-  font: 11.5px var(--mono);
+  font-family: var(--mono);
+  font-size: var(--meta-size);
   color: var(--fg-faint);
   text-align: right;
 }
@@ -636,13 +653,13 @@ body {
 
 .ico {
   --tint: var(--t-other);
-  width: 18px;
-  height: 14px;
+  width: var(--icon-w);
+  height: var(--icon-h);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border-radius: 3px;
-  font: 600 7px/1 var(--mono);
+  font: 600 var(--icon-font)/1 var(--mono);
   letter-spacing: 0;
   color: var(--tint);
   background: var(--panel-3);
@@ -696,6 +713,83 @@ button:focus-visible,
 .place:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: -1px;
+}
+
+/* ---------- 设置面板 ---------- */
+
+.settings {
+  position: fixed;
+  inset: 0;
+  background: var(--scrim);
+  display: grid;
+  place-items: center;
+  z-index: 20;
+}
+
+.settings.hidden {
+  display: none;
+}
+
+.settings-card {
+  width: min(520px, 86vw);
+  max-height: 78vh;
+  overflow: auto;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: calc(var(--radius) + 3px);
+  box-shadow: var(--overlay-shadow);
+  padding: 14px 16px;
+  display: grid;
+  gap: 10px;
+}
+
+.settings-card h2 {
+  margin: 0 0 2px;
+  font: 600 13px var(--sans);
+  color: var(--fg);
+}
+
+.settings-row {
+  display: grid;
+  grid-template-columns: 92px 1fr;
+  align-items: center;
+  gap: 10px;
+  font: 12px var(--sans);
+  color: var(--fg-dim);
+}
+
+.settings-row select {
+  background: var(--panel-2);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 4px 6px;
+  font: 12px var(--sans);
+  outline: none;
+}
+
+.settings-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.settings-btn {
+  margin-left: auto;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg-faint);
+  border-radius: var(--radius);
+  width: 22px;
+  height: 20px;
+  font-size: 12px;
+  cursor: default;
+}
+
+.settings-btn:hover {
+  color: var(--fg);
+  border-color: var(--accent-line);
 }
 
 /* ---------- 多列视图（Miller Columns） ---------- */

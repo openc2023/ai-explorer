@@ -1213,6 +1213,199 @@
     }
   }
 
+  // ---------------- 外观设置（字体 / 字号 / 行高 / 图标 / 侧栏） ----------------
+
+  const SETTINGS_KEY = "ae.settings";
+  const DEFAULT_SETTINGS = {
+    nameSize: 12,
+    metaSize: 11,
+    rowH: 24,
+    iconW: 18,
+    iconH: 14,
+    iconFont: 7,
+    sidebarW: 220,
+    font: "mono",
+  };
+  let settings = { ...DEFAULT_SETTINGS };
+
+  function loadSettings() {
+    try {
+      const raw = localStorage.getItem(SETTINGS_KEY);
+      if (raw) settings = { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    } catch {
+      /* 隐私模式忽略 */
+    }
+  }
+
+  function saveSettings() {
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    } catch {
+      /* 隐私模式忽略 */
+    }
+  }
+
+  function applySettings() {
+    const s = document.documentElement.style;
+    s.setProperty("--ui-font", settings.font === "sans" ? "var(--sans)" : "var(--mono)");
+    s.setProperty("--name-size", `${settings.nameSize}px`);
+    s.setProperty("--meta-size", `${settings.metaSize}px`);
+    s.setProperty("--row-h", `${settings.rowH}px`);
+    s.setProperty("--icon-w", `${settings.iconW}px`);
+    s.setProperty("--icon-h", `${settings.iconH}px`);
+    s.setProperty("--icon-font", `${settings.iconFont}px`);
+    s.setProperty("--sidebar-w", `${settings.sidebarW}px`);
+  }
+
+  function settingsRow(label, options, value, onChange) {
+    const row = document.createElement("label");
+    row.className = "settings-row";
+
+    const name = document.createElement("span");
+    name.textContent = label;
+
+    const select = document.createElement("select");
+    for (const [v, text] of options) {
+      const option = document.createElement("option");
+      option.value = v;
+      option.textContent = text;
+      select.appendChild(option);
+    }
+    select.value = String(value);
+    select.addEventListener("change", () => onChange(select.value));
+
+    row.append(name, select);
+    return row;
+  }
+
+  function buildSettingsPanel() {
+    const card = $("#settings-card");
+    if (!card) return;
+    card.innerHTML = "";
+
+    const title = document.createElement("h2");
+    title.textContent = "外观与尺寸";
+    card.appendChild(title);
+
+    const sizePresets = { s: [11, 10, 6], m: [12, 11, 7], l: [13, 12, 8], xl: [14, 13, 9] };
+    const iconPresets = { s: [16, 12, 6], m: [18, 14, 7], l: [22, 16, 8] };
+    const sizeKey =
+      Object.keys(sizePresets).find((k) => sizePresets[k][0] === settings.nameSize) || "m";
+    const iconKey =
+      Object.keys(iconPresets).find((k) => iconPresets[k][0] === settings.iconW) || "m";
+
+    card.appendChild(
+      settingsRow("字体", [["mono", "等宽"], ["sans", "无衬线"]], settings.font, (v) => {
+        settings.font = v;
+        applySettings();
+        saveSettings();
+      })
+    );
+
+    card.appendChild(
+      settingsRow(
+        "字号",
+        [["s", "小"], ["m", "中"], ["l", "大"], ["xl", "特大"]],
+        sizeKey,
+        (v) => {
+          const [n, meta, iconFont] = sizePresets[v];
+          settings.nameSize = n;
+          settings.metaSize = meta;
+          settings.iconFont = iconFont;
+          applySettings();
+          saveSettings();
+        }
+      )
+    );
+
+    card.appendChild(
+      settingsRow("行高", [["22", "紧凑"], ["24", "标准"], ["28", "宽松"]], settings.rowH, (v) => {
+        settings.rowH = Number(v);
+        applySettings();
+        saveSettings();
+      })
+    );
+
+    card.appendChild(
+      settingsRow(
+        "图标",
+        [["s", "小"], ["m", "中"], ["l", "大"]],
+        iconKey,
+        (v) => {
+          const [w, h, font] = iconPresets[v];
+          settings.iconW = w;
+          settings.iconH = h;
+          settings.iconFont = font;
+          applySettings();
+          saveSettings();
+        }
+      )
+    );
+
+    card.appendChild(
+      settingsRow(
+        "侧栏宽度",
+        [["200", "窄"], ["220", "标准"], ["260", "宽"], ["300", "更宽"]],
+        String(settings.sidebarW),
+        (v) => {
+          settings.sidebarW = Number(v);
+          applySettings();
+          saveSettings();
+        }
+      )
+    );
+
+    card.appendChild(
+      settingsRow(
+        "主题",
+        THEMES.map((t) => [t.id, t.name]),
+        currentTheme(),
+        (v) => applyTheme(v)
+      )
+    );
+
+    card.appendChild(
+      settingsRow(
+        "视图",
+        [["list", "列表"], ["miller", "多列"]],
+        state.view,
+        (v) => {
+          state.view = v;
+          try {
+            localStorage.setItem(VIEW_KEY, v);
+          } catch {
+            /* ignore */
+          }
+          renderAll();
+        }
+      )
+    );
+
+    const foot = document.createElement("div");
+    foot.className = "settings-foot";
+    const done = document.createElement("button");
+    done.className = "btn";
+    done.textContent = "完成";
+    done.addEventListener("click", closeSettings);
+    foot.appendChild(done);
+    card.appendChild(foot);
+  }
+
+  function openSettings() {
+    buildSettingsPanel();
+    $("#settings").classList.remove("hidden");
+  }
+
+  function closeSettings() {
+    const el = $("#settings");
+    if (el) el.classList.add("hidden");
+  }
+
+  function settingsOpen() {
+    const el = $("#settings");
+    return el ? !el.classList.contains("hidden") : false;
+  }
+
   // ---------------- 快速预览（空格） ----------------
 
   let previewOpen = false;
@@ -1432,6 +1625,16 @@
     if (tag === "INPUT" || tag === "TEXTAREA") return;
 
     const p = getPane(activePath());
+    if (e.ctrlKey && e.key === ",") {
+      e.preventDefault();
+      if (settingsOpen()) closeSettings();
+      else openSettings();
+      return;
+    }
+    if (e.key === "Escape" && settingsOpen()) {
+      closeSettings();
+      return;
+    }
     if (e.ctrlKey && e.key.toLowerCase() === "l") {
       e.preventDefault();
       if (p.openPathEditor) p.openPathEditor();
@@ -1580,9 +1783,20 @@
     document.addEventListener("keydown", onKey);
     const closeBtn = $("#preview-close");
     if (closeBtn) closeBtn.addEventListener("click", closePreview);
+    const settingsBtn = $("#settings-open");
+    if (settingsBtn) settingsBtn.addEventListener("click", openSettings);
+    const settingsLayer = $("#settings");
+    if (settingsLayer) {
+      settingsLayer.addEventListener("click", (e) => {
+        if (e.target === settingsLayer) closeSettings();
+      });
+    }
     window.addEventListener("resize", () => {
       for (const p of panes.values()) notify(p);
     });
+
+    loadSettings();
+    applySettings();
 
     try {
       state.places = await apiPlaces();

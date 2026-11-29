@@ -1,0 +1,16 @@
+{
+  "id": "wordcount",
+  "name": "Word Count",
+  "version": "1.0.0",
+  "description": "统计文本的行数、词数、字符数",
+  "api_version": 1,
+  "runtime": "external-process",
+  "activation": "on-demand",
+  "entry": "main.js",
+  "command": "node",
+  "args": ["main.js"],
+  "permissions": ["filesystem.read"],
+  "contributes": {
+    "commands": [{ "id": "count", "title": "统计文本" }]
+  }
+}

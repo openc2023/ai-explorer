@@ -6,10 +6,58 @@
 //! 不在这里写文件操作逻辑，也不在这里做任何阻塞式等待（后续会改为 spawn_blocking）。
 
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use ops::{Conflict, CopyOptions, Quarantine};
+use plugin::{PluginHost, PluginView};
 use serde::Serialize;
+use tauri::State;
 use vfs::{Cancel, Kind, ListReq, LocalFs, Sort, SortKey, Vfs};
+
+struct AppState {
+    plugins: Mutex<PluginHost>,
+}
+
+fn plugin_root() -> PathBuf {
+    std::env::var("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir())
+        .join("AIExplorer")
+        .join("plugins")
+}
+
+fn plugin_scope() -> PathBuf {
+    std::env::var("USERPROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir())
+}
+
+#[tauri::command]
+fn plugins_list(state: State<'_, AppState>) -> Vec<PluginView> {
+    state.plugins.lock().map(|h| h.list()).unwrap_or_default()
+}
+
+#[tauri::command]
+fn plugin_set_enabled(state: State<'_, AppState>, id: String, enabled: bool) -> Result<(), String> {
+    state
+        .plugins
+        .lock()
+        .map_err(|e| e.to_string())?
+        .set_enabled(&id, enabled)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn plugin_invoke(
+    state: State<'_, AppState>,
+    id: String,
+    command: String,
+    path: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let host = state.plugins.lock().map_err(|e| e.to_string())?;
+    let p = path.map(PathBuf::from);
+    host.invoke(&id, &command, p.as_deref()).map_err(|e| e.to_string())
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -449,7 +497,13 @@ fn dir_stamp(path: String) -> Result<i64, String> {
 }
 
 fn main() {
+    let host = PluginHost::discover(plugin_root(), plugin_scope())
+        .expect("初始化插件宿主失败（检查 %APPDATA%\\AIExplorer\\plugins）");
+
     tauri::Builder::default()
+        .manage(AppState {
+            plugins: Mutex::new(host),
+        })
         .invoke_handler(tauri::generate_handler![
             list_dir,
             places,
@@ -462,7 +516,10 @@ fn main() {
             read_image_data_url,
             dir_stamp,
             restore_path,
-            purge_quarantine
+            purge_quarantine,
+            plugins_list,
+            plugin_set_enabled,
+            plugin_invoke
         ])
         .run(tauri::generate_context!())
         .expect("failed to run AI Explorer");

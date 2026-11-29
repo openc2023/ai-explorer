@@ -1,0 +1,16 @@
+{
+  "id": "hang",
+  "name": "Hanging Plugin",
+  "version": "1.0.0",
+  "description": "故意永不返回，用于验证超时与进程终止",
+  "api_version": 1,
+  "runtime": "external-process",
+  "activation": "on-demand",
+  "entry": "main.js",
+  "command": "node",
+  "args": ["main.js"],
+  "permissions": [],
+  "contributes": {
+    "commands": [{ "id": "spin", "title": "卡住" }]
+  }
+}
