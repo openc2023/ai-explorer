@@ -15,7 +15,7 @@ use plugin::{PluginHost, PluginView};
 use serde::Serialize;
 use tauri::State;
 use task::{Priority, ResourceClass, Scheduler, WaitOutcome};
-use transfer::{Conflict as XConflict, Engine, Event, Spec, Transfer};
+use transfer::{Conflict as XConflict, Engine, Event, Spec, Transfer, TreeSpec};
 use vfs::{Cancel, Kind, ListReq, LocalFs, Sort, SortKey, Vfs};
 
 struct TransferEntry {
@@ -632,7 +632,7 @@ fn transfer_start(
     verify: Option<bool>,
     priority: Option<String>,
 ) -> Result<u64, String> {
-    let mut spec = Spec::new(PathBuf::from(src), PathBuf::from(dst_dir));
+    let mut spec = Spec::new(PathBuf::from(src.clone()), PathBuf::from(dst_dir.clone()));
     spec.conflict = match conflict.as_deref() {
         Some("skip") => XConflict::Skip,
         Some("overwrite") => XConflict::Overwrite,
@@ -645,7 +645,18 @@ fn transfer_start(
         _ => Priority::Interactive,
     };
 
-    let transfer = state.engine.start(spec).map_err(|e| e.to_string())?;
+    let transfer = if std::path::Path::new(&src).is_dir() {
+        let tree = TreeSpec {
+            src: PathBuf::from(&src),
+            dst: PathBuf::from(&dst_dir),
+            conflict: spec.conflict,
+            verify: spec.verify,
+            resume: true,
+        };
+        state.engine.start_tree(tree).map_err(|e| e.to_string())?
+    } else {
+        state.engine.start(spec).map_err(|e| e.to_string())?
+    };
     let id = transfer.id;
     state
         .transfers

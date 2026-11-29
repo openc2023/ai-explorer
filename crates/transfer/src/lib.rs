@@ -378,3 +378,284 @@ pub fn sha256_file(path: &Path) -> Result<[u8; 32], String> {
     }
     Ok(hasher.finalize().into())
 }
+
+// ---------------- 目录树传输 + 断点续传 ----------------
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone)]
+pub struct TreeSpec {
+    pub src: PathBuf,
+    pub dst: PathBuf,
+    pub conflict: Conflict,
+    pub verify: bool,
+    /// 读取/写入 `.ae-resume.json`，续传时校验源文件是否变化。
+    pub resume: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Stamp {
+    size: u64,
+    mtime_ms: i64,
+    done: bool,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Journal {
+    entries: BTreeMap<String, Stamp>,
+}
+
+fn abs(p: &Path) -> PathBuf {
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(p)
+    }
+}
+
+fn canonical_or_parent(p: &Path) -> PathBuf {
+    if let Ok(c) = p.canonicalize() {
+        return c;
+    }
+    let parent = p.parent().unwrap_or(Path::new("."));
+    let name = p.file_name().map(|n| n.to_os_string());
+    match (parent.canonicalize(), name) {
+        (Ok(cp), Some(n)) => cp.join(n),
+        _ => abs(p),
+    }
+}
+
+fn is_reparse(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        return meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// 收集普通文件；跳过符号链接与目录联接点，防止循环与意外递归。
+fn collect_files(root: &Path) -> Result<Vec<(PathBuf, u64, i64)>, String> {
+    let mut out = Vec::new();
+    let mut stack = vec![(root.to_path_buf(), PathBuf::new(), 0usize)];
+
+    while let Some((dir, rel, depth)) = stack.pop() {
+        if depth > 128 {
+            return Err("目录层级过深（疑似循环引用）".into());
+        }
+        let rd = fs::read_dir(&dir).map_err(|e| format!("读取 {}：{e}", dir.display()))?;
+        for entry in rd.flatten() {
+            let meta = match fs::symlink_metadata(entry.path()) {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            if meta.file_type().is_symlink() || is_reparse(&meta) {
+                continue; // 不跟随链接/联接点
+            }
+            let child_rel = rel.join(entry.file_name());
+            if meta.is_dir() {
+                stack.push((entry.path(), child_rel, depth + 1));
+            } else if meta.is_file() {
+                out.push((child_rel, meta.len(), mtime_ms(&meta)));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn load_journal(path: &Path) -> Journal {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn save_journal(path: &Path, journal: &Journal) -> Result<(), String> {
+    let tmp = path.with_extension("json.tmp");
+    let text = serde_json::to_string_pretty(journal).map_err(|e| e.to_string())?;
+    fs::write(&tmp, text).map_err(|e| format!("写续传记录：{e}"))?;
+    fs::rename(&tmp, path).map_err(|e| format!("提交续传记录：{e}"))
+}
+
+fn copy_file_to(
+    src: &Path,
+    target: &Path,
+    verify: bool,
+    cancel: &Cancel,
+    control: &Control,
+    mut on_bytes: impl FnMut(u64),
+) -> Result<(), String> {
+    let part = target.with_file_name(format!(
+        "{}.ae-part",
+        target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    ));
+    let mut reader = File::open(src).map_err(|e| format!("打开源文件：{e}"))?;
+    let mut writer = File::create(&part).map_err(|e| format!("创建临时文件：{e}"))?;
+
+    let mut buf = vec![0u8; CHUNK];
+    loop {
+        if !control.wait_if_paused(cancel) || cancel.is_cancelled() {
+            drop(writer);
+            let _ = fs::remove_file(&part);
+            return Err("cancelled".into());
+        }
+        let n = reader.read(&mut buf).map_err(|e| format!("读取：{e}"))?;
+        if n == 0 {
+            break;
+        }
+        writer.write_all(&buf[..n]).map_err(|e| format!("写入：{e}"))?;
+        on_bytes(n as u64);
+    }
+    writer.sync_all().map_err(|e| format!("落盘：{e}"))?;
+    drop(writer);
+
+    if target.exists() {
+        fs::remove_file(target).map_err(|e| format!("覆盖前删除旧文件：{e}"))?;
+    }
+    fs::rename(&part, target).map_err(|e| {
+        let _ = fs::remove_file(&part);
+        format!("提交目标：{e}")
+    })?;
+
+    if verify {
+        verify_files(src, target)?;
+    }
+    Ok(())
+}
+
+/// 目录树复制：跳过链接/联接点，拒绝目标位于源内部，支持可校验的续传。
+pub fn copy_tree(
+    spec: &TreeSpec,
+    cancel: &Cancel,
+    control: &Control,
+    mut progress: impl FnMut(u64, Option<u64>),
+) -> Result<(), String> {
+    let src = canonical_or_parent(&spec.src);
+    let dst = canonical_or_parent(&spec.dst);
+    if !src.is_dir() {
+        return Err("源必须是目录".into());
+    }
+    if dst.starts_with(&src) {
+        return Err("目标目录不能位于源目录内部".into());
+    }
+
+    let files = collect_files(&src)?;
+    let total: u64 = files.iter().map(|(_, size, _)| *size).sum();
+    let journal_path = dst.join(".ae-resume.json");
+    let mut journal = if spec.resume {
+        load_journal(&journal_path)
+    } else {
+        Journal::default()
+    };
+
+    fs::create_dir_all(&dst).map_err(|e| format!("创建目标目录：{e}"))?;
+
+    let mut done: u64 = 0;
+    for (rel, size, mtime) in files {
+        let rel_key = rel.to_string_lossy().replace('\\', "/");
+        let target = dst.join(&rel);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建子目录：{e}"))?;
+        }
+
+        if spec.resume {
+            if let Some(stamp) = journal.entries.get(&rel_key) {
+                if stamp.done && stamp.size == size && stamp.mtime_ms == mtime && target.exists() {
+                    done += size;
+                    progress(done, Some(total));
+                    continue;
+                }
+            }
+        }
+
+        // 目标已存在（且不在续传命中里）时按冲突策略处理。
+        let target = if target.exists() {
+            match spec.conflict {
+                Conflict::Skip => {
+                    done += size;
+                    progress(done, Some(total));
+                    continue;
+                }
+                Conflict::Rename => resolve_target(target.parent().unwrap_or(&dst), target.file_name().unwrap(), Conflict::Rename)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| "无法生成冲突名".to_string())?,
+                Conflict::Overwrite => target,
+            }
+        } else {
+            target
+        };
+
+        copy_file_to(&src.join(&rel), &target, spec.verify, cancel, control, |n| {
+            progress(done + n, Some(total));
+        })?;
+
+        done += size;
+        progress(done, Some(total));
+
+        journal.entries.insert(
+            rel_key,
+            Stamp {
+                size,
+                mtime_ms: mtime,
+                done: true,
+            },
+        );
+        if spec.resume {
+            let _ = save_journal(&journal_path, &journal);
+        }
+    }
+
+    if spec.resume {
+        let _ = fs::remove_file(&journal_path);
+    }
+    Ok(())
+}
+
+impl Engine {
+    /// 目录树传输：复用同一套事件/暂停/取消语义。
+    pub fn start_tree(&self, spec: TreeSpec) -> Result<Transfer, SubmitError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = mpsc::channel();
+        let control = Control::default();
+        let job_control = control.clone();
+        let spec_copy = spec.clone();
+
+        let handle = self.scheduler.submit(ResourceClass::Transfer, Priority::Background, move |cancel, _sink| {
+            let _ = tx.send(Event::Started { id, total: None });
+            let events = tx.clone();
+            let result = copy_tree(&spec_copy, cancel, &job_control, |done, total| {
+                let _ = events.send(Event::Progress { id, done, total });
+            });
+            match result {
+                Ok(()) => {
+                    let _ = tx.send(Event::Done { id, path: spec_copy.dst.clone() });
+                    Ok(())
+                }
+                Err(e) if e == "cancelled" => {
+                    let _ = tx.send(Event::Cancelled { id });
+                    Err(e)
+                }
+                Err(e) => {
+                    let _ = tx.send(Event::Failed { id, error: e.clone() });
+                    Err(e)
+                }
+            }
+        })?;
+
+        Ok(Transfer { id, handle, events: rx, control })
+    }
+}

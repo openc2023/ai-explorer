@@ -9,3 +9,5 @@ rust-version.workspace = true
 [dependencies]
 task = { path = "../task" }
 sha2 = "0.10"
+serde = { workspace = true }
+serde_json = { workspace = true }
