@@ -50,7 +50,13 @@
 | **系统剪贴板**（`crates/shell`）：CF_HDROP 读写、多文件、宽字符路径；Ctrl+C 同步写、Ctrl+V 优先读；粘贴统一提交传输引擎 | ✅ 2 个格式测试；Tauri 命令 `clipboard_read_files`/`clipboard_write_files`/`paste_paths`；未读 Preferred DropEffect（外部"剪切"按复制处理）；GUI 未实机验证 |
 | **OLE 拖拽**：`IDropTarget` 注册到主窗口（拖入），`DoDragDrop` + 自实现 `IDataObject`/`IDropSource`（拖出，CF_HDROP） | ✅ 编译通过；拖入落点是最近列出的目录（不支持按行投放），拖出依赖行上手势；真实 Explorer 互拖必须桌面实机验证 |
 | **冲突策略**：询问 / 覆盖 / 跳过 / 重命名；`ask` 返回冲突清单，由 UI 选择后重提 | ✅ 策略 2 测试 + `paste_paths` 分支；拖入用命令设置的策略（默认改名），GUI 设置项与询问对话框未实机验证 |
-| 撤销历史 | ⬜（复制/移动粘贴已重新入撤销栈，但未系统化） |
+| 撤销历史 | ⚠️ 单步栈：重命名/删除/复制/移动/批量重命名可撤销；未做完整操作日志 |
+| **收藏与最近访问**（`crates/prefs`）：JSON 原子写入、大小写不敏感去重、历史 50 条上限；侧栏分组、Ctrl+D、右键收藏、清空历史 | ✅ 4 测试；GUI 未实机验证 |
+| **应用内右键菜单**：文件/空白区不同菜单，打开、复制/剪切/粘贴、重命名、批量重命名、删除、收藏、复制路径、搜索、刷新 | ✅ 代码完成；GUI 未实机验证 |
+| **多选**：Ctrl+点击、Shift+范围、Ctrl+A，批量删除/复制/剪切/重命名；状态栏显示已选数量 | ✅ 无头 DOM 断言（选中 2 项、菜单含批量重命名）；GUI 未实机验证 |
+| **批量重命名**（`crates/rename`）：模板 `{name}/{ext}/{n}`、编号、查找替换、大小写、保留扩展名；两阶段临时名支持交换，失败回滚，可反向撤销 | ✅ 6 测试；GUI 对话框未实机验证 |
+| **文件名搜索**（`crates/search`）：递归、子串/通配符、隐藏项开关、深度/结果上限、可取消；走 `Index` 后台池，结果流式轮询 | ✅ 6 测试；GUI 搜索面板未实机验证 |
+| **缩略图**（`crates/thumbs`）：Windows 外壳 `IShellItemImageFactory` → RGBA → PNG，按 mtime 失效 LRU；行内异步加载（并发 4，失败回退类型徽标） | ✅ 2 测试（含真实系统缩略图）；GUI 未实机验证 |
 | 空格快速预览：文本前缀（64KB、UTF-8 边界、二进制识别）+ 图片内嵌（data URL，8MB 上限） | ✅ 后端 8 测试通过；面板交互未在 GUI 实机验证 |
 | 目录自动刷新（2s 轮询目录 mtime，命中才重载并保住选中项） | ✅ 代码完成；后端 `dir_stamp` 有测试，界面未实机验证 |
 | 可编辑地址栏（Ctrl+L / 双击面包屑）、显示隐藏文件（Ctrl+H） | ✅ 代码完成，GUI 未实机验证 |
@@ -60,7 +66,7 @@
 | 崩溃恢复（journal） | ⬜ |
 | **统一任务调度**（`crates/task`）：资源类隔离池、交互优先、按类队列上限、worker 空闲超时回收与 submit 补建、全局并发预算、排队取消、进度通道、超时不强杀（遗弃记账）、饱和快速失败 | ✅ 12 测试；`LocalIo` 命令经 `run_in_pool` 接入；远程/预览/索引/插件池尚无产品调用 |
 | **路径分类与池隔离**（`crates/platform`）：UNC / `\\?\UNC` / `DRIVE_REMOTE`（映射网络盘）/ `DRIVE_REMOVABLE`（U 盘）→ `RemoteIo`，固定盘/光驱/设备路径/相对路径 → `LocalIo` | ✅ 9 测试（platform 8 + 桌面 1）；`list_dir` 已按类提交，真实网络盘与慢速 U 盘需桌面环境实测 |
-| **传输引擎**（`crates/transfer`）：单文件/目录树传输、进度事件、暂停/恢复、取消无残留、Skip/Overwrite/Rename、SHA-256、`.part` 临时文件、覆盖时先校验临时文件再原子替换 | ✅ 28 测试；已接 Tauri 传输命令；远程 provider 未接 |
+| **传输引擎**（`crates/transfer`）：单文件/目录树传输、进度事件、暂停/恢复、取消无残留、Skip/Overwrite/Rename、SHA-256、`.part` 临时文件、覆盖时先校验临时文件再原子替换 | ✅ 37 测试；已接 Tauri 传输命令；远程 provider 未接 |
 | **Windows 句柄保护**：`CreateFileW` 以 `FILE_SHARE_READ` 打开源并申请 `DELETE`；复制、SHA-256 复核、删除（`FILE_DISPOSITION_INFO`）都走同一句柄；打不开/删不掉时源与旧目标都保留 | ✅ 2 单元 + 3 集成测试（独占源、日志幂等） |
 | **故障注入与恢复**：注入写满/落盘失败/临时文件创建失败；暂停后不提交目标、恢复后完成；`TerminateProcess` 强杀后 `resume_move`；日志截断拒绝恢复 | ✅ 7 测试（4 注入 + 日志损坏 + 强杀 + 中断续复制）；真实磁盘满与断电未做 |
 | **回收站改官方接口**：`IFileOperation` + 探针门控；探针失败返回 `Unavailable` 并回退私有回收区 | ✅ 2 单元测试；真实写入仍需普通桌面验证 |

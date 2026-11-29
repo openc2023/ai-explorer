@@ -1,0 +1,11 @@
+[package]
+name = "prefs"
+description = "用户偏好持久化：收藏夹、最近访问、拖入冲突策略；JSON 原子写入，坏文件不阻断启动"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }

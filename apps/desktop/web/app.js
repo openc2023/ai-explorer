@@ -266,6 +266,61 @@
     return invoke("drag_start", { paths });
   }
 
+  async function apiPrefs() {
+    if (!isDesktop) return { favorites: [], history: [], dropPolicy: "rename" };
+    return invoke("prefs_get");
+  }
+
+  async function apiFavoriteToggle(path, name, kind) {
+    if (!isDesktop) return true;
+    return invoke("favorite_toggle", { path, name, kind });
+  }
+
+  async function apiHistoryClear() {
+    if (!isDesktop) return;
+    return invoke("history_clear");
+  }
+
+  async function apiBatchPreview(paths, rule) {
+    if (!isDesktop) throw new Error("浏览器预览模式没有批量重命名");
+    return invoke("batch_rename_preview", { paths, rule });
+  }
+
+  async function apiBatchApply(paths, rule) {
+    if (!isDesktop) throw new Error("浏览器预览模式没有批量重命名");
+    return invoke("batch_rename_apply", { paths, rule });
+  }
+
+  async function apiBatchReverse(pairs) {
+    if (!isDesktop) return;
+    return invoke("batch_rename_reverse", { pairs });
+  }
+
+  async function apiSearchStart(root, query, includeHidden) {
+    if (!isDesktop) throw new Error("浏览器预览模式没有真实搜索");
+    return invoke("search_start", { root, query, includeHidden });
+  }
+
+  async function apiSearchPoll(id, since) {
+    if (!isDesktop) throw new Error("浏览器预览模式没有真实搜索");
+    return invoke("search_poll", { id, since });
+  }
+
+  async function apiSearchCancel(id) {
+    if (!isDesktop) return;
+    return invoke("search_cancel", { id });
+  }
+
+  async function apiSearchClose(id) {
+    if (!isDesktop) return;
+    return invoke("search_close", { id });
+  }
+
+  async function apiThumbnail(path, size) {
+    if (!isDesktop) return null;
+    return invoke("thumbnail", { path, size });
+  }
+
   async function apiRename(path, newName) {
     if (!isDesktop) {
       await new Promise((r) => setTimeout(r, 40));
@@ -524,6 +579,7 @@
     tabIndex: 0,
     view: "list",
     showHidden: false,
+    prefs: { favorites: [], history: [], dropPolicy: "rename" },
   };
 
   function currentTab() {
@@ -554,6 +610,8 @@
         truncated: false,
         error: null,
         selected: -1,
+        selection: new Set(),
+        anchor: -1,
         sortKey: "name",
         sortDesc: false,
         scrollTop: 0,
@@ -590,22 +648,122 @@
   // ---------------- 渲染：侧栏 / 标签 ----------------
 
   function renderSidebar() {
-    const box = $("#places");
-    box.innerHTML = "";
     const cur = activePath();
-    for (const place of state.places) {
-      const el = document.createElement("div");
-      el.className = "place" + (place.path === cur ? " active" : "");
-      el.title = place.path;
-      const glyph = document.createElement("span");
-      glyph.className = "place-glyph";
-      glyph.textContent = place.kind === "drive" ? "▤" : place.kind === "home" ? "⌂" : "▸";
-      const name = document.createElement("span");
-      name.textContent = place.name;
-      el.append(glyph, name);
+    renderPlaceList($("#places"), state.places, cur);
+    renderFavorites(cur);
+    renderHistory(cur);
+  }
+
+  function placeElement(label, path, glyphText, active, title) {
+    const el = document.createElement("div");
+    el.className = "place" + (active ? " active" : "");
+    el.title = title || path;
+    const glyph = document.createElement("span");
+    glyph.className = "place-glyph";
+    glyph.textContent = glyphText;
+    const name = document.createElement("span");
+    name.className = "place-name";
+    name.textContent = label;
+    el.append(glyph, name);
+    return el;
+  }
+
+  function renderPlaceList(box, places, cur) {
+    if (!box) return;
+    box.innerHTML = "";
+    for (const place of places) {
+      const glyph =
+        place.kind === "drive" ? "▤" : place.kind === "home" ? "⌂" : "▸";
+      const el = placeElement(place.name, place.path, glyph, place.path === cur);
       el.addEventListener("click", () => navigate(place.path));
       box.appendChild(el);
     }
+  }
+
+  function isFavorite(path) {
+    return state.prefs.favorites.some(
+      (f) => f.path.toLowerCase() === String(path).toLowerCase()
+    );
+  }
+
+  function renderFavorites(cur) {
+    const box = $("#favorites");
+    if (!box) return;
+    box.innerHTML = "";
+    if (!state.prefs.favorites.length) {
+      const empty = document.createElement("div");
+      empty.className = "place empty";
+      empty.textContent = "右键文件夹 → 收藏";
+      box.appendChild(empty);
+      return;
+    }
+    for (const fav of state.prefs.favorites) {
+      const el = placeElement(fav.name || fav.path, fav.path, "★", fav.path === cur);
+      el.addEventListener("click", () => navigate(fav.path));
+      const remove = document.createElement("button");
+      remove.className = "place-remove";
+      remove.textContent = "×";
+      remove.title = "取消收藏";
+      remove.addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleFavorite(fav.path, fav.name, fav.kind);
+      });
+      el.appendChild(remove);
+      box.appendChild(el);
+    }
+  }
+
+  function renderHistory(cur) {
+    const box = $("#history");
+    if (!box) return;
+    box.innerHTML = "";
+    const items = state.prefs.history.slice(0, 12);
+    if (!items.length) {
+      const empty = document.createElement("div");
+      empty.className = "place empty";
+      empty.textContent = "还没有访问记录";
+      box.appendChild(empty);
+      return;
+    }
+    for (const path of items) {
+      const label = path.replace(/\\$/, "").split("\\").pop() || path;
+      const el = placeElement(label, path, "↺", path === cur, path);
+      el.addEventListener("click", () => navigate(path));
+      box.appendChild(el);
+    }
+  }
+
+  async function refreshPrefs() {
+    try {
+      state.prefs = await apiPrefs();
+    } catch {
+      /* 配置不可用不阻塞浏览 */
+    }
+    renderSidebar();
+  }
+
+  async function toggleFavorite(path, name, kind) {
+    try {
+      const added = await apiFavoriteToggle(path, name, kind);
+      if (added) {
+        state.prefs.favorites.unshift({ path, name, kind });
+      } else {
+        state.prefs.favorites = state.prefs.favorites.filter(
+          (f) => f.path.toLowerCase() !== path.toLowerCase()
+        );
+      }
+      renderSidebar();
+      flash(added ? `已收藏：${name}` : `已取消收藏：${name}`);
+    } catch (err) {
+      flash(`收藏失败：${err && err.message ? err.message : err}`);
+    }
+  }
+
+  function recordLocalHistory(path) {
+    if (!path) return;
+    const lower = path.toLowerCase();
+    const next = [path, ...state.prefs.history.filter((p) => p.toLowerCase() !== lower)];
+    state.prefs.history = next.slice(0, 50);
   }
 
   function renderTabs() {
@@ -692,6 +850,7 @@
     updateColhead(p, root);
 
     root.querySelector('[data-act="up"]').addEventListener("click", () => navigate(parentOf(p.path)));
+    root.querySelector('[data-act="search"]').addEventListener("click", () => openSearch(p.path));
     root.querySelector('[data-act="reload"]').addEventListener("click", () => reloadPane(p));
     root.querySelector('[data-act="newfolder"]').addEventListener("click", () => newFolder(p));
     root.querySelector(".pane-actions").appendChild(makeViewButton());
@@ -723,8 +882,31 @@
     list.addEventListener("click", (e) => {
       const row = e.target.closest(".row");
       if (!row) return;
-      selectIndex(p, Number(row.dataset.index));
+      const idx = Number(row.dataset.index);
       focusPane(side);
+      if (e.ctrlKey || e.metaKey) {
+        toggleSelection(p, idx);
+        notify(p);
+        return;
+      }
+      if (e.shiftKey) {
+        extendSelection(p, idx);
+        notify(p);
+        return;
+      }
+      selectIndex(p, idx);
+    });
+
+    list.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      const row = e.target.closest(".row");
+      if (!row) {
+        showBlankMenu(p, e.clientX, e.clientY);
+        return;
+      }
+      const idx = Number(row.dataset.index);
+      if (!(p.selection && p.selection.has(idx))) selectIndex(p, idx);
+      showEntryMenu(p, e.clientX, e.clientY);
     });
 
     list.addEventListener("dblclick", (e) => {
@@ -879,6 +1061,7 @@
     };
     actions.append(
       mk("↑", "上一级 (Backspace)", () => navigate(parentOf(path))),
+      mk("⌕", "搜索 (Ctrl+F)", () => openSearch(path)),
       mk("⟳", "刷新 (F5)", () => reloadPane(p)),
       mk("＋", "新建文件夹 (F7)", () => newFolder(p)),
       makeViewButton()
@@ -928,14 +1111,36 @@
       if (!row) return;
       const idx = Number(row.dataset.index);
       const entry = p.entries[idx];
-      p.selected = idx;
       focusPane(side);
+      if (e.ctrlKey || e.metaKey) {
+        toggleSelection(p, idx);
+        notify(p);
+        return;
+      }
+      if (e.shiftKey) {
+        extendSelection(p, idx);
+        notify(p);
+        return;
+      }
+      selectIndex(p, idx);
       if (entry && entry.kind === "dir") {
-        navigate(joinPath(path, entry.name));
+        navigate(joinPath(p.path, entry.name));
       } else {
         notify(p);
         ensureVisible(p);
       }
+    });
+
+    list.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      const row = e.target.closest(".row");
+      if (!row) {
+        showBlankMenu(p, e.clientX, e.clientY);
+        return;
+      }
+      const idx = Number(row.dataset.index);
+      if (!(p.selection && p.selection.has(idx))) selectIndex(p, idx);
+      showEntryMenu(p, e.clientX, e.clientY);
     });
 
     renderRowsIn(p, els);
@@ -1022,26 +1227,71 @@
     renderStatus();
   }
 
+  /** 可以出缩略图的扩展名（其余用类型徽标）。 */
+  const THUMB_EXTS = new Set([
+    "jpg", "jpeg", "png", "gif", "webp", "bmp", "ico", "tif", "tiff", "avif",
+    "mp4", "mkv", "mov", "webm", "pdf",
+  ]);
+  const thumbCache = new Map();
+  let thumbActive = 0;
+
+  async function loadRowThumbnail(img, path, fallback) {
+    const key = path.toLowerCase();
+    const cached = thumbCache.get(key);
+    if (cached) {
+      img.src = cached;
+      return;
+    }
+    while (thumbActive >= 4) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    thumbActive += 1;
+    try {
+      const url = await apiThumbnail(path, 40);
+      if (url) {
+        thumbCache.set(key, url);
+        if (thumbCache.size > 400) {
+          thumbCache.delete(thumbCache.keys().next().value);
+        }
+        img.src = url;
+      } else if (fallback) {
+        img.replaceWith(fallback());
+      }
+    } catch {
+      // 缩略图失败就回退到类型徽标，不影响列表。
+      if (fallback) img.replaceWith(fallback());
+    } finally {
+      thumbActive -= 1;
+    }
+  }
+
   function makeRow(p, entry, index) {
     const row = document.createElement("div");
+    const selected = p.selection && p.selection.size
+      ? p.selection.has(index)
+      : index === p.selected;
     row.className =
       "row" +
-      (index === p.selected ? " selected" : "") +
+      (selected ? " selected" : "") +
       (entry.hidden ? " hidden-entry" : "");
     row.dataset.index = String(index);
+    row.dataset.kind = entry.kind;
 
-    if (isDesktop) {
-      // 交给原生 OLE 拖拽：WebView 自己的 HTML5 拖拽会与 Explorer 不兼容。
-      row.draggable = true;
-      row.addEventListener("dragstart", (ev) => {
-        ev.preventDefault();
-        apiDragStart([joinPath(p.path, entry.name)]).catch((err) => {
-          flash(`发起拖拽失败：${err && err.message ? err.message : err}`);
-        });
-      });
+    const ext = (entry.name.split(".").pop() || "").toLowerCase();
+    let ico;
+    if (entry.kind === "file" && THUMB_EXTS.has(ext)) {
+      const img = document.createElement("img");
+      img.className = "row-thumb";
+      img.alt = "";
+      img.draggable = false;
+      const full = joinPath(p.path, entry.name);
+      const cached = thumbCache.get(full.toLowerCase());
+      if (cached) img.src = cached;
+      else loadRowThumbnail(img, full, () => makeIcon(entry));
+      ico = img;
+    } else {
+      ico = makeIcon(entry);
     }
-
-    const ico = makeIcon(entry);
 
     const name = document.createElement("span");
     name.className = "name";
@@ -1057,6 +1307,20 @@
     size.textContent = entry.kind === "dir" ? "" : fmtSize(entry.size);
 
     row.append(ico, name, mtime, size);
+
+    if (isDesktop) {
+      // 交给原生 OLE 拖拽：WebView 自己的 HTML5 拖拽会与 Explorer 不兼容。
+      row.draggable = true;
+      row.addEventListener("dragstart", (ev) => {
+        ev.preventDefault();
+        const entries = p.selection && p.selection.size
+          ? selectedEntries(p)
+          : [entry];
+        apiDragStart(entries.map((e) => joinPath(p.path, e.name))).catch((err) => {
+          flash(`发起拖拽失败：${err && err.message ? err.message : err}`);
+        });
+      });
+    }
     return row;
   }
 
@@ -1090,13 +1354,23 @@
   function renderStatus() {
     const bar = $("#statusbar");
     const p = getPane(activePath());
-    const sel = p.selected >= 0 ? p.entries[p.selected] : null;
-    const clip = clipboard.path
-      ? `<span class="seg muted">剪贴板 ${escapeHtml(clipboard.path.split(/[\\/]/).pop() || "")}</span>`
+    const entries = selectedEntries(p);
+    const sel = entries.length === 1 ? entries[0] : selectedEntry(p);
+    const clipCount = clipboard.paths.length || (clipboard.path ? 1 : 0);
+    const clip = clipCount
+      ? `<span class="seg muted">剪贴板 ${clipCount} 项 · ${
+          clipboard.mode === "move" ? "移动" : "复制"
+        }</span>`
       : "";
     bar.innerHTML = `
       <span class="seg">${p.total == null ? "—" : p.total} 项</span>
-      <span class="seg muted">${sel ? escapeHtml(sel.name) : "未选择"}</span>
+      <span class="seg muted">${
+        entries.length > 1
+          ? `已选 ${entries.length} 项`
+          : sel
+            ? escapeHtml(sel.name)
+            : "未选择"
+      }</span>
       <span class="spacer"></span>
       ${clip}
       <span class="seg mode">${state.view === "miller" ? "MILLER" : "LIST"}</span>
@@ -1141,6 +1415,20 @@
         return;
       }
       p.entries.push(...page.entries.filter((e) => state.showHidden || !e.hidden));
+      if (
+        state.pendingSelect &&
+        p.path.toLowerCase() === state.pendingSelect.parent.toLowerCase()
+      ) {
+        const idx = p.entries.findIndex(
+          (e) => e.name.toLowerCase() === state.pendingSelect.name.toLowerCase()
+        );
+        if (idx >= 0) {
+          p.selected = idx;
+          p.selection = new Set([idx]);
+          p.anchor = idx;
+          state.pendingSelect = null;
+        }
+      }
       p.total = page.total ?? p.entries.length;
       p.truncated = Boolean(page.truncated) || p.entries.length >= MAX_LOADED;
       p.cursor = page.next;
@@ -1154,11 +1442,15 @@
     if (p.reselectName) {
       const idx = p.entries.findIndex((e) => e.name === p.reselectName);
       p.reselectName = null;
-      if (idx >= 0) p.selected = idx;
+      if (idx >= 0) {
+        p.selected = idx;
+        p.selection = new Set([idx]);
+      }
     }
     // 多列视图里进入新目录时，自动选中第一项（与资源管理器一致）
     if (p.autoSelect && p.selected < 0 && p.entries.length) {
       p.selected = 0;
+      p.selection = new Set([0]);
       p.autoSelect = false;
     }
     notify(p);
@@ -1183,12 +1475,16 @@
     p.error = null;
     p.truncated = false;
     p.selected = -1;
+    p.selection = new Set();
+    p.anchor = -1;
     // 保留滚动位置：刷新/排序后视野不应该跳回顶部。
     pump(p);
   }
 
   function selectIndex(p, index) {
     p.selected = index;
+    p.selection = new Set(index >= 0 ? [index] : []);
+    p.anchor = index;
     notify(p);
     ensureVisible(p);
     if (previewOpen) {
@@ -1196,6 +1492,38 @@
       if (e && e.kind === "file") openPreviewEntry(e);
       else closePreview();
     }
+  }
+
+  function toggleSelection(p, index) {
+    if (!p.selection) p.selection = new Set();
+    if (p.selection.has(index)) p.selection.delete(index);
+    else p.selection.add(index);
+    if (!p.selection.size) {
+      p.selected = -1;
+      p.anchor = -1;
+    } else {
+      p.selected = index;
+      p.anchor = index;
+    }
+  }
+
+  function extendSelection(p, index) {
+    if (p.anchor == null || p.anchor < 0) {
+      p.anchor = p.selected >= 0 ? p.selected : index;
+    }
+    const start = Math.min(p.anchor, index);
+    const end = Math.max(p.anchor, index);
+    p.selection = new Set();
+    for (let i = start; i <= end; i += 1) p.selection.add(i);
+    p.selected = index;
+  }
+
+  function selectAll(p) {
+    if (!p.entries.length) return;
+    p.selection = new Set(p.entries.map((_, i) => i));
+    p.selected = p.entries.length - 1;
+    p.anchor = 0;
+    notify(p);
   }
 
   function ensureVisible(p) {
@@ -1218,6 +1546,13 @@
   function navigate(path) {
     if (!path) return;
     closePreview();
+    if (
+      state.pendingSelect &&
+      path.toLowerCase() !== state.pendingSelect.parent.toLowerCase()
+    ) {
+      state.pendingSelect = null;
+    }
+    recordLocalHistory(path);
     const changed = path !== activePath();
     setActivePath(path);
     if (state.view === "miller" && changed) {
@@ -1415,6 +1750,29 @@
           settings.sidebarW = Number(v);
           applySettings();
           saveSettings();
+        }
+      )
+    );
+
+    card.appendChild(
+      settingsRow(
+        "拖入冲突",
+        [
+          ["ask", "询问（暂按重命名）"],
+          ["overwrite", "覆盖"],
+          ["skip", "跳过"],
+          ["rename", "重命名"],
+        ],
+        state.prefs.dropPolicy || "rename",
+        async (v) => {
+          state.prefs.dropPolicy = v;
+          if (isDesktop) {
+            try {
+              await invoke("set_drop_policy", { policy: v });
+            } catch (err) {
+              flash(`保存拖入策略失败：${err && err.message ? err.message : err}`);
+            }
+          }
         }
       )
     );
@@ -1719,10 +2077,26 @@
 
   // ---------------- 文件操作（复制 / 剪切 / 删除 / 重命名） ----------------
 
-  const clipboard = { path: null, mode: "copy", kind: "file" };
+  const clipboard = { path: null, paths: [], mode: "copy", kind: "file" };
 
   function selectedEntry(p) {
-    return p.selected >= 0 ? p.entries[p.selected] : null;
+    if (p.selected >= 0 && p.entries[p.selected]) return p.entries[p.selected];
+    const first = selectedEntries(p)[0];
+    return first || null;
+  }
+
+  function selectedEntries(p) {
+    const fromSet =
+      p.selection && p.selection.size
+        ? [...p.selection].sort((a, b) => a - b)
+        : p.selected >= 0
+          ? [p.selected]
+          : [];
+    return fromSet.map((i) => p.entries[i]).filter(Boolean);
+  }
+
+  function selectedPaths(p) {
+    return selectedEntries(p).map((e) => joinPath(p.path, e.name));
   }
 
   function fail(p, err) {
@@ -1730,17 +2104,28 @@
     notify(p);
   }
 
-  function copySelected(p) {
-    const e = selectedEntry(p);
-    if (!e) return;
-    clipboard.path = joinPath(p.path, e.name);
-    clipboard.mode = "copy";
-    clipboard.kind = e.kind;
+  function setClipboardFromSelection(p, mode) {
+    const entries = selectedEntries(p);
+    if (!entries.length) return;
+    const paths = entries.map((e) => joinPath(p.path, e.name));
+    clipboard.path = paths[0];
+    clipboard.paths = paths;
+    clipboard.mode = mode;
+    clipboard.kind = entries[0].kind;
     renderStatus();
     // 同步写系统剪贴板，资源管理器可以直接粘贴；失败不影响应用内剪贴板。
-    apiClipboardWrite([clipboard.path]).catch((err) => {
+    apiClipboardWrite(paths).catch((err) => {
       flash(`写系统剪贴板失败：${err && err.message ? err.message : err}`);
     });
+    if (mode === "move") flash(`已剪切 ${paths.length} 项`);
+  }
+
+  function copySelected(p) {
+    setClipboardFromSelection(p, "copy");
+  }
+
+  function cutSelected(p) {
+    setClipboardFromSelection(p, "move");
   }
 
   /** 冲突询问对话框：返回 overwrite / skip / rename，取消返回 null。 */
@@ -1828,42 +2213,62 @@
     } catch (err) {
       flash(`读系统剪贴板失败：${err && err.message ? err.message : err}`);
     }
-    if (!paths.length && clipboard.path) paths = [clipboard.path];
+    if (!paths.length && (clipboard.paths.length || clipboard.path)) {
+      paths = clipboard.paths.length ? clipboard.paths.slice() : [clipboard.path];
+    }
     if (!paths.length) {
       flash("剪贴板里没有文件");
       return;
     }
+    const internalPaths = clipboard.paths.length ? clipboard.paths : [clipboard.path].filter(Boolean);
     const internalMatch =
-      clipboard.path && paths.some((path) => path.toLowerCase() === clipboard.path.toLowerCase());
+      internalPaths.length > 0 &&
+      paths.some((path) =>
+        internalPaths.some((p) => p.toLowerCase() === path.toLowerCase())
+      );
     const mode = internalMatch && clipboard.mode === "move" ? "move" : "copy";
     await pastePaths(p, paths, mode);
   }
 
   async function deleteSelected(p, permanent = false) {
-    const e = selectedEntry(p);
-    if (!e) return;
-    if (permanent && !window.confirm(`永久删除「${e.name}」？无法从回收站恢复。`)) return;
-
-    const full = joinPath(p.path, e.name);
-    try {
-      const out = await apiDelete(full, permanent);
-      if (permanent) {
-        flash(`已永久删除：${e.name}`);
-      } else {
-        pushUndo({
-          label: `删除 ${e.name}`,
-          run: () => apiRestore(out.kind, out.id, full),
-        });
-        if (out.kind === "quarantine") {
-          flash(`回收站不可用（${out.note || "权限受限"}），已移入私有回收区：${e.name}`);
-        } else {
-          flash(`已移入回收站：${e.name}（Ctrl+Z 或资源管理器可还原）`);
-        }
-      }
-      reloadPane(p);
-    } catch (err) {
-      fail(p, err);
+    const entries = selectedEntries(p);
+    if (!entries.length) return;
+    if (permanent) {
+      const label =
+        entries.length === 1 ? `「${entries[0].name}」` : `这 ${entries.length} 项`;
+      if (!window.confirm(`永久删除${label}？无法从回收站恢复。`)) return;
     }
+
+    let removed = 0;
+    let failed = 0;
+    let quarantineNote = null;
+    for (const e of entries) {
+      const full = joinPath(p.path, e.name);
+      try {
+        const out = await apiDelete(full, permanent);
+        removed += 1;
+        if (!permanent) {
+          pushUndo({
+            label: `删除 ${e.name}`,
+            run: () => apiRestore(out.kind, out.id, full),
+          });
+          if (out.kind === "quarantine") quarantineNote = out.note || "权限受限";
+        }
+      } catch {
+        failed += 1;
+      }
+    }
+
+    if (failed) {
+      flash(`删除完成：成功 ${removed} 项，失败 ${failed} 项`);
+    } else if (permanent) {
+      flash(`已永久删除 ${removed} 项`);
+    } else if (quarantineNote) {
+      flash(`回收站不可用（${quarantineNote}），${removed} 项已移入私有回收区`);
+    } else {
+      flash(`已移入回收站 ${removed} 项（Ctrl+Z 或资源管理器可还原）`);
+    }
+    reloadPane(p);
   }
 
   async function renameSelected(p) {
@@ -1891,13 +2296,402 @@
     }
   }
 
+  // ---------------- 右键菜单 ----------------
+
+  function closeContextMenu() {
+    const menu = $("#ctxmenu");
+    if (!menu) return;
+    menu.classList.add("hidden");
+    menu.innerHTML = "";
+  }
+
+  function showContextMenu(x, y, items) {
+    const menu = $("#ctxmenu");
+    if (!menu) return;
+    menu.innerHTML = "";
+    for (const item of items) {
+      if (!item) continue;
+      if (item.separator) {
+        const sep = document.createElement("div");
+        sep.className = "ctx-sep";
+        menu.appendChild(sep);
+        continue;
+      }
+      const btn = document.createElement("button");
+      btn.className = "ctx-item" + (item.danger ? " danger" : "");
+      btn.textContent = item.label;
+      btn.disabled = Boolean(item.disabled);
+      btn.addEventListener("click", () => {
+        closeContextMenu();
+        item.action();
+      });
+      menu.appendChild(btn);
+    }
+    menu.classList.remove("hidden");
+    const rect = menu.getBoundingClientRect();
+    menu.style.left = `${Math.max(4, Math.min(x, window.innerWidth - rect.width - 8))}px`;
+    menu.style.top = `${Math.max(4, Math.min(y, window.innerHeight - rect.height - 8))}px`;
+  }
+
+  function showEntryMenu(p, x, y) {
+    const entries = selectedEntries(p);
+    if (!entries.length) return;
+    const single = entries.length === 1 ? entries[0] : null;
+    const dirPath =
+      single && single.kind === "dir" ? joinPath(p.path, single.name) : null;
+    showContextMenu(x, y, [
+      single && { label: "打开", action: () => openEntry(p, single) },
+      single &&
+        single.kind === "dir" && {
+          label: "在新标签页打开",
+          action: () => newTab(joinPath(p.path, single.name)),
+        },
+      { separator: true },
+      {
+        label: entries.length > 1 ? `复制 (${entries.length} 项)` : "复制",
+        action: () => copySelected(p),
+      },
+      {
+        label: entries.length > 1 ? `剪切 (${entries.length} 项)` : "剪切",
+        action: () => cutSelected(p),
+      },
+      { label: "粘贴到此处", action: () => pasteInto(p) },
+      { separator: true },
+      single && { label: "重命名", action: () => renameSelected(p) },
+      entries.length > 1 && {
+        label: `批量重命名 (${entries.length} 项)`,
+        action: () => openBatchRename(p),
+      },
+      { label: "删除（回收站）", danger: true, action: () => deleteSelected(p, false) },
+      { label: "永久删除", danger: true, action: () => deleteSelected(p, true) },
+      { separator: true },
+      dirPath && {
+        label: isFavorite(dirPath) ? "取消收藏" : "收藏此文件夹",
+        action: () => toggleFavorite(dirPath, single.name, "dir"),
+      },
+      {
+        label: "复制路径",
+        action: () => copyText(selectedPaths(p).join("\r\n")),
+      },
+      { label: "刷新", action: () => reloadPane(p) },
+    ]);
+  }
+
+  function showBlankMenu(p, x, y) {
+    showContextMenu(x, y, [
+      { label: "新建文件夹", action: () => newFolder(p) },
+      { label: "粘贴", action: () => pasteInto(p) },
+      { label: "全选", action: () => selectAll(p) },
+      { separator: true },
+      {
+        label: isFavorite(p.path) ? "取消收藏当前目录" : "收藏当前目录",
+        action: () => toggleFavorite(p.path, baseName(p.path), "dir"),
+      },
+      { label: "复制当前路径", action: () => copyText(p.path) },
+      { label: "在此搜索", action: () => openSearch(p.path) },
+      { label: "刷新", action: () => reloadPane(p) },
+    ]);
+  }
+
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      flash("已复制路径");
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand("copy");
+        flash("已复制路径");
+      } catch {
+        flash("复制路径失败");
+      }
+      ta.remove();
+    }
+  }
+
+  function baseName(path) {
+    return String(path).replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
+  }
+
+  // ---------------- 批量重命名 ----------------
+
+  let renameTimer = null;
+
+  async function openBatchRename(p) {
+    const entries = selectedEntries(p);
+    if (entries.length < 2) {
+      renameSelected(p);
+      return;
+    }
+    const paths = entries.map((e) => joinPath(p.path, e.name));
+    const layer = $("#rename");
+    const card = $("#rename-card");
+    if (!layer || !card) return;
+
+    card.innerHTML = `
+      <div class="settings-head">
+        <h2>批量重命名 ${entries.length} 项</h2>
+        <button class="preview-close" id="rn-close" title="关闭">×</button>
+      </div>
+      <div class="rename-form">
+        <label>命名模板 <input id="rn-template" value="{name}_{n}" /></label>
+        <div class="rename-row">
+          <label>起始编号 <input id="rn-start" type="number" value="1" min="0" /></label>
+          <label>编号位数 <input id="rn-width" type="number" value="2" min="1" max="12" /></label>
+          <label class="inline"><input id="rn-keep" type="checkbox" checked /> 保留扩展名</label>
+        </div>
+        <div class="rename-row">
+          <label>查找 <input id="rn-find" placeholder="可选" /></label>
+          <label>替换为 <input id="rn-replace" placeholder="可选" /></label>
+        </div>
+        <label>大小写
+          <select id="rn-case">
+            <option value="keep">保持</option>
+            <option value="lower">小写</option>
+            <option value="upper">大写</option>
+          </select>
+        </label>
+        <div class="rename-preview" id="rn-preview"></div>
+        <div class="rename-error" id="rn-error"></div>
+        <div class="settings-actions">
+          <button id="rn-cancel">取消</button>
+          <button id="rn-apply" class="primary">应用</button>
+        </div>
+        <p class="muted">占位符：{name} 原名、{ext} 扩展名、{n} 编号。改名失败不会留下半成品。</p>
+      </div>`;
+    layer.classList.remove("hidden");
+
+    const readRule = () => ({
+      template: $("#rn-template").value,
+      start: Number($("#rn-start").value) || 0,
+      step: 1,
+      width: Number($("#rn-width").value) || 1,
+      find: $("#rn-find").value,
+      replace: $("#rn-replace").value,
+      case: $("#rn-case").value,
+      keepExt: $("#rn-keep").checked,
+    });
+
+    const refresh = async () => {
+      const previewEl = $("#rn-preview");
+      const errEl = $("#rn-error");
+      if (!previewEl || !errEl) return;
+      try {
+        const plan = await apiBatchPreview(paths, readRule());
+        errEl.textContent = "";
+        if (!plan.length) {
+          previewEl.innerHTML = '<div class="muted">名称没有变化</div>';
+          return;
+        }
+        previewEl.innerHTML = plan
+          .slice(0, 200)
+          .map(
+            (item) =>
+              `<div class="rename-line"><span>${escapeHtml(item.oldName)}</span><span class="muted">→</span><span>${escapeHtml(item.newName)}</span></div>`
+          )
+          .join("");
+        if (plan.length > 200) {
+          previewEl.insertAdjacentHTML(
+            "beforeend",
+            `<div class="muted">…共 ${plan.length} 项</div>`
+          );
+        }
+      } catch (err) {
+        previewEl.innerHTML = "";
+        errEl.textContent = String(err && err.message ? err.message : err);
+      }
+    };
+
+    const onInput = () => {
+      if (renameTimer) clearTimeout(renameTimer);
+      renameTimer = setTimeout(refresh, 180);
+    };
+    for (const id of [
+      "rn-template",
+      "rn-start",
+      "rn-width",
+      "rn-find",
+      "rn-replace",
+      "rn-keep",
+      "rn-case",
+    ]) {
+      const el = $("#" + id);
+      if (el) {
+        el.addEventListener("input", onInput);
+        el.addEventListener("change", onInput);
+      }
+    }
+
+    $("#rn-close").addEventListener("click", closeRename);
+    $("#rn-cancel").addEventListener("click", closeRename);
+    $("#rn-apply").addEventListener("click", async () => {
+      try {
+        const applied = await apiBatchApply(paths, readRule());
+        if (applied.length) {
+          pushUndo({
+            label: `批量重命名 ${applied.length} 项`,
+            run: () => apiBatchReverse(applied),
+          });
+        }
+        closeRename();
+        flash(`已重命名 ${applied.length} 项（Ctrl+Z 撤销）`);
+        reloadPane(p);
+      } catch (err) {
+        const errEl = $("#rn-error");
+        if (errEl) errEl.textContent = String(err && err.message ? err.message : err);
+      }
+    });
+    await refresh();
+  }
+
+  function closeRename() {
+    if (renameTimer) {
+      clearTimeout(renameTimer);
+      renameTimer = null;
+    }
+    const layer = $("#rename");
+    if (layer) layer.classList.add("hidden");
+  }
+
+  // ---------------- 文件名搜索 ----------------
+
+  const searchState = { id: null, since: 0, timer: null, root: null, query: "" };
+
+  function openSearch(root) {
+    const panel = $("#search-panel");
+    if (!panel) return;
+    stopSearch(true);
+    searchState.root = root || activePath();
+    searchState.query = "";
+    searchState.since = 0;
+    panel.classList.remove("hidden");
+    const input = $("#search-input");
+    const results = $("#search-results");
+    if (results) results.innerHTML = "";
+    if (input) {
+      input.value = "";
+      input.focus();
+    }
+    setSearchStatus(`在 ${searchState.root} 中搜索`);
+  }
+
+  function setSearchStatus(text) {
+    const el = $("#search-status");
+    if (el) el.textContent = text;
+  }
+
+  function closeSearch() {
+    stopSearch(true);
+    const panel = $("#search-panel");
+    if (panel) panel.classList.add("hidden");
+  }
+
+  function stopSearch(silent) {
+    if (searchState.timer) {
+      clearTimeout(searchState.timer);
+      searchState.timer = null;
+    }
+    if (searchState.id != null) {
+      apiSearchClose(searchState.id).catch(() => {});
+      searchState.id = null;
+    }
+    if (!silent) setSearchStatus("已停止搜索");
+  }
+
+  async function runSearch() {
+    const input = $("#search-input");
+    if (!input) return;
+    const query = input.value.trim();
+    if (!query) {
+      stopSearch(true);
+      setSearchStatus("输入文件名开始搜索");
+      return;
+    }
+    stopSearch(true);
+    searchState.query = query;
+    searchState.since = 0;
+    const results = $("#search-results");
+    if (results) results.innerHTML = "";
+    setSearchStatus("搜索中…");
+    try {
+      searchState.id = await apiSearchStart(
+        searchState.root,
+        query,
+        state.showHidden
+      );
+      pollSearch(searchState.id);
+    } catch (err) {
+      setSearchStatus(`搜索失败：${err && err.message ? err.message : err}`);
+    }
+  }
+
+  async function pollSearch(id) {
+    if (searchState.id !== id) return;
+    try {
+      const snap = await apiSearchPoll(id, searchState.since);
+      if (searchState.id !== id) return;
+      searchState.since = snap.next;
+      appendSearchHits(snap.hits);
+      const base = snap.error
+        ? `失败：${snap.error}`
+        : `${snap.matched} 个结果 · 已扫描 ${snap.scanned} 项${
+            snap.truncated ? " · 已截断" : ""
+          }`;
+      setSearchStatus(snap.done ? base : `搜索中… ${base}`);
+      if (!snap.done) {
+        searchState.timer = setTimeout(() => pollSearch(id), 250);
+      }
+    } catch (err) {
+      setSearchStatus(`搜索失败：${err && err.message ? err.message : err}`);
+    }
+  }
+
+  function appendSearchHits(hits) {
+    const box = $("#search-results");
+    if (!box) return;
+    for (const hit of hits) {
+      const row = document.createElement("div");
+      row.className = "search-row" + (hit.is_dir ? " dir" : "");
+      const ico = document.createElement("span");
+      ico.className = "search-glyph";
+      ico.textContent = hit.is_dir ? "▸" : "·";
+      const name = document.createElement("span");
+      name.className = "search-name";
+      name.textContent = hit.name;
+      const path = document.createElement("span");
+      path.className = "search-path";
+      path.textContent = hit.path;
+      row.append(ico, name, path);
+      row.title = hit.path;
+      row.addEventListener("click", () => {
+        if (hit.is_dir) {
+          navigate(hit.path);
+        } else {
+          state.pendingSelect = { parent: parentOf(hit.path), name: hit.name };
+          navigate(parentOf(hit.path));
+        }
+        closeSearch();
+      });
+      box.appendChild(row);
+    }
+  }
+
   // ---------------- 键盘 ----------------
 
-  function moveSelection(delta) {
+  function moveSelection(delta, extend = false) {
     const p = getPane(activePath());
     if (!p.entries.length) return;
     const next = Math.max(0, Math.min(p.entries.length - 1, p.selected + delta));
-    selectIndex(p, next);
+    if (extend) {
+      extendSelection(p, next);
+      notify(p);
+      ensureVisible(p);
+    } else {
+      selectIndex(p, next);
+    }
   }
 
   function onKey(e) {
@@ -1925,6 +2719,21 @@
       undoLast();
       return;
     }
+    if (e.ctrlKey && e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      openSearch(activePath());
+      return;
+    }
+    if (e.ctrlKey && e.key.toLowerCase() === "d") {
+      e.preventDefault();
+      toggleFavorite(activePath(), baseName(activePath()), "dir");
+      return;
+    }
+    if (e.ctrlKey && e.key.toLowerCase() === "a") {
+      e.preventDefault();
+      selectAll(p);
+      return;
+    }
     if (e.ctrlKey && e.key.toLowerCase() === "h") {
       e.preventDefault();
       state.showHidden = !state.showHidden;
@@ -1941,6 +2750,8 @@
         pane.done = false;
         pane.pumping = false;
         pane.selected = -1;
+        pane.selection = new Set();
+        pane.anchor = -1;
         pane.error = null;
       }
       renderAll();
@@ -1979,7 +2790,7 @@
     }
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      moveSelection(1);
+      moveSelection(1, e.shiftKey);
       return;
     }
     if (e.key === "Delete") {
@@ -1993,12 +2804,28 @@
       return;
     }
     if (e.key === "Escape") {
+      const menu = $("#ctxmenu");
+      if (menu && !menu.classList.contains("hidden")) {
+        closeContextMenu();
+        return;
+      }
+      const searchPanel = $("#search-panel");
+      if (searchPanel && !searchPanel.classList.contains("hidden")) {
+        closeSearch();
+        return;
+      }
+      const renameLayer = $("#rename");
+      if (renameLayer && !renameLayer.classList.contains("hidden")) {
+        closeRename();
+        return;
+      }
       closePreview();
       return;
     }
     if (e.key === "F2") {
       e.preventDefault();
-      renameSelected(p);
+      if (selectedEntries(p).length > 1) openBatchRename(p);
+      else renameSelected(p);
       return;
     }
     if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "c") {
@@ -2011,6 +2838,11 @@
       copySelected(p);
       return;
     }
+    if (e.ctrlKey && e.key.toLowerCase() === "x") {
+      e.preventDefault();
+      cutSelected(p);
+      return;
+    }
     if (e.ctrlKey && e.key.toLowerCase() === "v") {
       e.preventDefault();
       pasteInto(p);
@@ -2018,17 +2850,17 @@
     }
     if (e.key === "ArrowUp") {
       e.preventDefault();
-      moveSelection(-1);
+      moveSelection(-1, e.shiftKey);
       return;
     }
     if (e.key === "PageDown") {
       e.preventDefault();
-      moveSelection(15);
+      moveSelection(15, e.shiftKey);
       return;
     }
     if (e.key === "PageUp") {
       e.preventDefault();
-      moveSelection(-15);
+      moveSelection(-15, e.shiftKey);
       return;
     }
     if (e.key === "Home") {
@@ -2090,6 +2922,68 @@
     } catch {
       state.places = [];
     }
+    try {
+      state.prefs = await apiPrefs();
+    } catch {
+      /* 配置读不到不影响浏览 */
+    }
+
+    const historyClear = $("#history-clear");
+    if (historyClear) {
+      historyClear.addEventListener("click", async () => {
+        try {
+          await apiHistoryClear();
+          state.prefs.history = [];
+          renderSidebar();
+          flash("已清空最近访问");
+        } catch (err) {
+          flash(`清空失败：${err && err.message ? err.message : err}`);
+        }
+      });
+    }
+
+    const searchInput = $("#search-input");
+    let searchDebounce = null;
+    if (searchInput) {
+      searchInput.addEventListener("input", () => {
+        if (searchDebounce) clearTimeout(searchDebounce);
+        searchDebounce = setTimeout(runSearch, 300);
+      });
+      searchInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          if (searchDebounce) clearTimeout(searchDebounce);
+          runSearch();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          closeSearch();
+        }
+      });
+    }
+    const searchClose = $("#search-close");
+    if (searchClose) searchClose.addEventListener("click", closeSearch);
+
+    const renameLayer = $("#rename");
+    if (renameLayer) {
+      renameLayer.addEventListener("click", (e) => {
+        if (e.target === renameLayer) closeRename();
+      });
+      renameLayer.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closeRename();
+        }
+      });
+    }
+
+    document.addEventListener("click", (e) => {
+      const menu = $("#ctxmenu");
+      if (menu && !menu.classList.contains("hidden") && !menu.contains(e.target)) {
+        closeContextMenu();
+      }
+    });
+    document.addEventListener("scroll", closeContextMenu, true);
+    window.addEventListener("blur", closeContextMenu);
 
     const hash = location.hash.replace(/^#/, "");
     const home = (state.places.find((x) => x.kind === "home") || state.places[0] || {}).path || "C:\\";

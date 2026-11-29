@@ -8,7 +8,7 @@
 cd C:\Users\USER\Downloads\esp32\ai-explorer
 $env:CARGO_HOME = "$PWD\.toolchain\cargo"; $env:PATH = "$env:CARGO_HOME\bin;$env:PATH"
 $env:TEMP = "$PWD\tmp"; $env:TMP = $env:TEMP
-cargo test            # 111 passed / 0 failed / 4 ignored
+cargo test            # 129 passed / 0 failed / 4 ignored
 ```
 
 | 关注点 | 覆盖 | 位置 |
@@ -38,6 +38,10 @@ cargo test            # 111 passed / 0 failed / 4 ignored
 | 系统剪贴板 | CF_HDROP 头偏移/宽字符/多文件/双 NUL 编码；真实剪贴板读写需桌面实机 | `shell` 单元 2 例 |
 | 四种冲突策略 | ask/overwrite/skip/rename 解析与具体策略映射；ask 不自动执行、由 UI 选择后重提 | `transfer` 单元 2 例 + `paste_paths` |
 | OLE 拖拽 | `IDropTarget` 注册、`DoDragDrop` + `IDataObject`/`IDropSource` 编译通过；与 Explorer/桌面互拖未自动化 | 需桌面实机 |
+| 收藏 / 最近访问 | 收藏切换与重载、历史去重/上限/清空、坏配置回退、拖入策略持久化 | `prefs` 单元 4 例 |
+| 批量重命名 | 编号模板保留扩展名、查找替换/大小写、重名/非法/保留名拒绝、已存在目标拒绝、两阶段交换、取消、反向撤销 | `rename` 单元 6 例 |
+| 文件名搜索 | 嵌套/大小写、通配符、隐藏项开关、结果上限、取消、深度限制 | `search` 单元 6 例 |
+| 缩略图 | mtime 失效 + LRU 淘汰；真实 Windows 外壳缩略图输出可解码 PNG（受限会话无提供程序时自动跳过） | `thumbs` 单元 2 例 |
 | 回收站官方接口 | 探针门控：探针失败返回 Unavailable，由调用方回退 | `winrecycle` 2 单元 + 3 ignored 端到端 |
 | 内存增长 | 目录缓存 LRU 12、单目录上限 20 万 | `vfs` 常量 + 代码审查（**未实测 RSS**） |
 
@@ -75,6 +79,13 @@ powershell -File scripts\run.ps1
 | M18 | `Ctrl+L` 输入一个不存在的路径 | 明确报错，不崩溃 |
 | M19 | 打开一个无权限目录（如 `C:\System Volume Information`） | 显示权限错误，界面仍可用 |
 | M20 | 连续使用 30 分钟，开 8 个标签、逛 20 个目录 | 任务管理器里内存不持续上涨 |
+| M21 | 右键文件 / 空白处 | 出现对应菜单；复制、剪切、粘贴、重命名、删除、收藏、复制路径、搜索可点 |
+| M22 | 在目录按 `Ctrl+D`，再点侧栏星标 | 目录加入/移出收藏；重启后收藏仍在 |
+| M23 | 浏览 5 个不同目录 | 侧栏"最近"按倒序更新；点"清空"后为空 |
+| M24 | `Ctrl+`点击多项、`Shift+`点范围、`Ctrl+A` | 多行同时高亮，状态栏显示"已选 N 项" |
+| M25 | 多选后 `F2` | 批量重命名对话框；模板/编号/查找替换预览正确；应用后 `Ctrl+Z` 全部还原 |
+| M26 | `Ctrl+F` 输入关键字 | 搜索面板流式出现结果与扫描计数；`Esc`/× 停止；点击结果跳转并选中 |
+| M27 | 打开图片/视频目录 | 行内缩略图异步出现，滚动不卡；不可出图时回退为类型徽标 |
 
 故障注入（可选，但很有价值）：
 

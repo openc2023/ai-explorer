@@ -1,0 +1,11 @@
+[package]
+name = "search"
+description = "按文件名递归搜索：大小写不敏感子串 / 通配符、隐藏项过滤、深度与结果上限、可取消"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+task = { path = "../task" }
+serde = { workspace = true }

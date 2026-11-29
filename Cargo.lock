@@ -24,12 +24,16 @@ dependencies = [
  "ops",
  "platform",
  "plugin",
+ "prefs",
+ "rename",
+ "search",
  "serde",
  "serde_json",
  "shell",
  "task",
  "tauri",
  "tauri-build",
+ "thumbs",
  "transfer",
  "vfs",
  "winrecycle",
@@ -2406,6 +2410,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
 
 [[package]]
+name = "prefs"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "proc-macro-crate"
 version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2528,6 +2540,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
+name = "rename"
+version = "0.1.0"
+dependencies = [
+ "task",
+]
+
+[[package]]
 name = "reqwest"
 version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2646,6 +2665,14 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "search"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "task",
+]
 
 [[package]]
 name = "selectors"
@@ -3381,6 +3408,14 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "thumbs"
+version = "0.1.0"
+dependencies = [
+ "png",
+ "windows",
 ]
 
 [[package]]

@@ -20,6 +20,10 @@ task = { path = "../../../crates/task" }
 transfer = { path = "../../../crates/transfer" }
 platform = { path = "../../../crates/platform" }
 shell = { path = "../../../crates/shell" }
+prefs = { path = "../../../crates/prefs" }
+rename = { path = "../../../crates/rename" }
+search = { path = "../../../crates/search" }
+thumbs = { path = "../../../crates/thumbs" }
 
 [target.'cfg(windows)'.dependencies]
 winrecycle = { path = "../../../crates/winrecycle" }

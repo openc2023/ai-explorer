@@ -1,0 +1,10 @@
+[package]
+name = "rename"
+description = "批量重命名：模板/编号/查找替换/大小写，两阶段临时名避免交换冲突，可反向撤销"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+task = { path = "../task" }

@@ -7,13 +7,13 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ops::{Conflict, CopyOptions, Quarantine};
 use plugin::{PluginHost, PluginView};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::State;
 use task::{Priority, ResourceClass, Scheduler, WaitOutcome};
 use transfer::{
@@ -31,6 +31,29 @@ struct TransferEntry {
     skipped: Vec<String>,
 }
 
+struct SearchShared {
+    hits: Mutex<Vec<search::Hit>>,
+    stats: Mutex<search::Stats>,
+    done: AtomicBool,
+    error: Mutex<Option<String>>,
+}
+
+impl Default for SearchShared {
+    fn default() -> Self {
+        Self {
+            hits: Mutex::new(Vec::new()),
+            stats: Mutex::new(search::Stats::default()),
+            done: AtomicBool::new(false),
+            error: Mutex::new(None),
+        }
+    }
+}
+
+struct SearchJob {
+    shared: Arc<SearchShared>,
+    cancel: task::Cancel,
+}
+
 struct AppState {
     plugins: Mutex<PluginHost>,
     scheduler: Arc<Scheduler>,
@@ -38,26 +61,11 @@ struct AppState {
     engine: Arc<Engine>,
     /// 最近一次列出的目录。剪贴板/拖拽落到窗口时用它作为目标目录。
     last_dir: Arc<Mutex<Option<PathBuf>>>,
-    /// 拖入的冲突策略（ConflictPolicy 编码，默认 3 = rename，自动改名最安全）。
-    drop_policy: Arc<AtomicU8>,
-}
-
-fn policy_code(policy: ConflictPolicy) -> u8 {
-    match policy {
-        ConflictPolicy::Ask => 0,
-        ConflictPolicy::Overwrite => 1,
-        ConflictPolicy::Skip => 2,
-        ConflictPolicy::Rename => 3,
-    }
-}
-
-fn policy_from_code(code: u8) -> ConflictPolicy {
-    match code {
-        0 => ConflictPolicy::Ask,
-        1 => ConflictPolicy::Overwrite,
-        2 => ConflictPolicy::Skip,
-        _ => ConflictPolicy::Rename,
-    }
+    /// 收藏 / 最近访问 / 拖入冲突策略。
+    prefs: Arc<Mutex<prefs::Prefs>>,
+    searches: Arc<Mutex<HashMap<u64, SearchJob>>>,
+    search_seq: Arc<AtomicU64>,
+    thumbs: Arc<Mutex<thumbs::Cache>>,
 }
 
 /// 把一次阻塞操作放进资源池执行，并施加超时。
@@ -105,6 +113,14 @@ fn plugin_root() -> PathBuf {
         .unwrap_or_else(|_| std::env::temp_dir())
         .join("AIExplorer")
         .join("plugins")
+}
+
+fn prefs_path() -> PathBuf {
+    std::env::var("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir())
+        .join("AIExplorer")
+        .join("prefs.json")
 }
 
 fn plugin_scope() -> PathBuf {
@@ -235,6 +251,11 @@ async fn list_dir(
     let class = pool_class_for(&path);
     if let Ok(mut last) = state.last_dir.lock() {
         *last = Some(PathBuf::from(&path));
+    }
+    if let Ok(mut store) = state.prefs.lock() {
+        if store.record_history(&path) {
+            let _ = store.save();
+        }
     }
     let req = ListReq::new(PathBuf::from(path))
         .limit(limit.unwrap_or(500))
@@ -819,11 +840,344 @@ fn clipboard_write_files(paths: Vec<String>) -> Result<(), String> {
     shell::write_clipboard_files(&paths).map_err(|e| e.to_string())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PrefsDto {
+    favorites: Vec<prefs::Favorite>,
+    history: Vec<String>,
+    drop_policy: String,
+}
+
 #[tauri::command]
-fn set_drop_policy(state: State<'_, AppState>, policy: String) {
+fn prefs_get(state: State<'_, AppState>) -> Result<PrefsDto, String> {
+    let store = state.prefs.lock().map_err(|e| e.to_string())?;
+    let data = store.data();
+    Ok(PrefsDto {
+        favorites: data.favorites.clone(),
+        history: data.history.clone(),
+        drop_policy: data.drop_policy.clone(),
+    })
+}
+
+#[tauri::command]
+fn favorite_toggle(
+    state: State<'_, AppState>,
+    path: String,
+    name: String,
+    kind: String,
+) -> Result<bool, String> {
+    let mut store = state.prefs.lock().map_err(|e| e.to_string())?;
+    let added = store.toggle_favorite(prefs::Favorite {
+        name,
+        path,
+        kind,
+    });
+    store.save()?;
+    Ok(added)
+}
+
+#[tauri::command]
+fn history_clear(state: State<'_, AppState>) -> Result<(), String> {
+    let mut store = state.prefs.lock().map_err(|e| e.to_string())?;
+    if store.clear_history() {
+        store.save()?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_drop_policy(state: State<'_, AppState>, policy: String) -> Result<(), String> {
+    let mut store = state.prefs.lock().map_err(|e| e.to_string())?;
+    if store.set_drop_policy(&policy) {
+        store.save()?;
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RenameRuleDto {
+    template: String,
+    start: Option<u64>,
+    step: Option<u64>,
+    width: Option<usize>,
+    find: Option<String>,
+    replace: Option<String>,
+    case: Option<String>,
+    keep_ext: Option<bool>,
+}
+
+impl From<RenameRuleDto> for rename::Rule {
+    fn from(dto: RenameRuleDto) -> Self {
+        rename::Rule {
+            template: dto.template,
+            start: dto.start.unwrap_or(1),
+            step: dto.step.unwrap_or(1).max(1),
+            width: dto.width.unwrap_or(3).min(12),
+            find: dto.find.filter(|s| !s.is_empty()),
+            replace: dto.replace.unwrap_or_default(),
+            case: match dto.case.as_deref() {
+                Some("lower") => rename::CaseMode::Lower,
+                Some("upper") => rename::CaseMode::Upper,
+                _ => rename::CaseMode::Keep,
+            },
+            keep_ext: dto.keep_ext.unwrap_or(true),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RenamePreviewDto {
+    from: String,
+    to: String,
+    old_name: String,
+    new_name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RenamePairDto {
+    from: String,
+    to: String,
+}
+
+fn rename_items(paths: &[String]) -> Result<Vec<rename::Item>, String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut items = Vec::with_capacity(paths.len());
+    for raw in paths {
+        let path = PathBuf::from(raw);
+        let key = raw.to_lowercase();
+        if !seen.insert(key) {
+            return Err(format!("重复的路径：{raw}"));
+        }
+        let name = path
+            .file_name()
+            .ok_or_else(|| format!("路径没有文件名：{raw}"))?
+            .to_string_lossy()
+            .into_owned();
+        items.push(rename::Item { path, name });
+    }
+    Ok(items)
+}
+
+fn previews(plan: &rename::Plan) -> Vec<RenamePreviewDto> {
+    plan.ops
+        .iter()
+        .map(|op| RenamePreviewDto {
+            from: op.from.to_string_lossy().into_owned(),
+            to: op.to.to_string_lossy().into_owned(),
+            old_name: op.old_name.clone(),
+            new_name: op.new_name.clone(),
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn batch_rename_preview(
+    paths: Vec<String>,
+    rule: RenameRuleDto,
+) -> Result<Vec<RenamePreviewDto>, String> {
+    let items = rename_items(&paths)?;
+    let plan = rename::plan(&items, &rule.into())?;
+    Ok(previews(&plan))
+}
+
+#[tauri::command]
+fn batch_rename_apply(
+    paths: Vec<String>,
+    rule: RenameRuleDto,
+) -> Result<Vec<RenamePreviewDto>, String> {
+    let items = rename_items(&paths)?;
+    let plan = rename::plan(&items, &rule.into())?;
+    rename::apply(&plan, &task::Cancel::new(), |_, _| {})?;
+    Ok(previews(&plan))
+}
+
+/// 撤销批量重命名：把新名字改回旧名字（两阶段，支持交换）。
+#[tauri::command]
+fn batch_rename_reverse(pairs: Vec<RenamePairDto>) -> Result<(), String> {
+    if pairs.is_empty() {
+        return Ok(());
+    }
+    let plan = rename::Plan {
+        ops: pairs
+            .iter()
+            .map(|pair| rename::Op {
+                from: PathBuf::from(&pair.to),
+                to: PathBuf::from(&pair.from),
+                old_name: PathBuf::from(&pair.to)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                new_name: PathBuf::from(&pair.from)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            })
+            .collect(),
+    };
+    rename::apply(&plan, &task::Cancel::new(), |_, _| {})
+}
+
+#[tauri::command]
+fn search_start(
+    state: State<'_, AppState>,
+    root: String,
+    query: String,
+    include_hidden: Option<bool>,
+) -> Result<u64, String> {
+    let options = search::Options {
+        query,
+        include_hidden: include_hidden.unwrap_or(false),
+        max_results: 2_000,
+        max_depth: 32,
+    };
+    let root_path = PathBuf::from(root);
+    if !root_path.is_dir() {
+        return Err("搜索根目录不存在".into());
+    }
+
+    let id = state.search_seq.fetch_add(1, Ordering::Relaxed);
+    let cancel = task::Cancel::new();
+    let shared = Arc::new(SearchShared::default());
+    let shared_job = shared.clone();
+    let cancel_job = cancel.clone();
+
     state
-        .drop_policy
-        .store(policy_code(ConflictPolicy::parse(&policy)), Ordering::Relaxed);
+        .scheduler
+        .submit(ResourceClass::Index, Priority::Background, move |_c, _p| {
+            let result = search::search(&root_path, &options, &cancel_job, |hit| {
+                if let Ok(mut hits) = shared_job.hits.lock() {
+                    hits.push(hit);
+                }
+            });
+            match result {
+                Ok(stats) => {
+                    if let Ok(mut guard) = shared_job.stats.lock() {
+                        *guard = stats;
+                    }
+                }
+                Err(e) => {
+                    if let Ok(mut guard) = shared_job.error.lock() {
+                        *guard = Some(e);
+                    }
+                }
+            }
+            shared_job.done.store(true, Ordering::Relaxed);
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+
+    state
+        .searches
+        .lock()
+        .map_err(|e| e.to_string())?
+        .insert(id, SearchJob { shared, cancel });
+    Ok(id)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SearchSnapshot {
+    hits: Vec<search::Hit>,
+    next: usize,
+    done: bool,
+    scanned: u64,
+    matched: u64,
+    truncated: bool,
+    cancelled: bool,
+    error: Option<String>,
+}
+
+#[tauri::command]
+fn search_poll(
+    state: State<'_, AppState>,
+    id: u64,
+    since: Option<usize>,
+) -> Result<SearchSnapshot, String> {
+    let guard = state.searches.lock().map_err(|e| e.to_string())?;
+    let job = guard.get(&id).ok_or_else(|| format!("搜索任务不存在：{id}"))?;
+    let all = job.shared.hits.lock().map_err(|e| e.to_string())?.clone();
+    let next = all.len();
+    let since = since.unwrap_or(0).min(next);
+    let hits = all.into_iter().skip(since).collect();
+    let stats = job
+        .shared
+        .stats
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone();
+    let error = job.shared.error.lock().map_err(|e| e.to_string())?.clone();
+    Ok(SearchSnapshot {
+        hits,
+        next,
+        done: job.shared.done.load(Ordering::Relaxed),
+        scanned: stats.scanned,
+        matched: stats.matched,
+        truncated: stats.truncated,
+        cancelled: stats.cancelled,
+        error,
+    })
+}
+
+#[tauri::command]
+fn search_cancel(state: State<'_, AppState>, id: u64) -> Result<(), String> {
+    let guard = state.searches.lock().map_err(|e| e.to_string())?;
+    if let Some(job) = guard.get(&id) {
+        job.cancel.cancel();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn search_close(state: State<'_, AppState>, id: u64) -> Result<(), String> {
+    let mut guard = state.searches.lock().map_err(|e| e.to_string())?;
+    if let Some(job) = guard.remove(&id) {
+        job.cancel.cancel();
+    }
+    Ok(())
+}
+
+/// 生成缩略图 PNG 并返回 data URL；结果按路径 + mtime 缓存在内存里。
+#[tauri::command]
+async fn thumbnail(
+    state: State<'_, AppState>,
+    path: String,
+    size: Option<u32>,
+) -> Result<String, String> {
+    let edge = size.unwrap_or(96).clamp(16, 512);
+    let source = PathBuf::from(&path);
+    let meta = std::fs::metadata(&source).map_err(|e| e.to_string())?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+
+    let cache = state.thumbs.clone();
+    if let Ok(mut guard) = cache.lock() {
+        if let Some(bytes) = guard.get(&source, mtime) {
+            return Ok(png_data_url(&bytes));
+        }
+    }
+
+    let scheduler = state.scheduler.clone();
+    let source_job = source.clone();
+    let bytes = run_in_pool(scheduler, ResourceClass::Preview, Duration::from_secs(10), move || {
+        thumbs::thumbnail_png(&source_job, edge).map_err(|e| e.to_string())
+    })
+    .await?;
+
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(&source, mtime, bytes.clone());
+    }
+    Ok(png_data_url(&bytes))
+}
+
+fn png_data_url(bytes: &[u8]) -> String {
+    format!("data:image/png;base64,{}", base64_encode(bytes))
 }
 
 /// 从列表项发起系统拖拽（DoDragDrop 会阻塞主线程直到用户松手）。
@@ -1009,6 +1363,7 @@ fn main() {
     let scheduler = std::sync::Arc::new(Scheduler::new(task::Config::default()));
     let engine = std::sync::Arc::new(Engine::new(scheduler.clone()));
     let transfers = std::sync::Arc::new(Mutex::new(HashMap::new()));
+    let store = std::sync::Arc::new(Mutex::new(prefs::Prefs::load(prefs_path())));
 
     tauri::Builder::default()
         .manage(AppState {
@@ -1017,7 +1372,10 @@ fn main() {
             transfers: transfers.clone(),
             engine: engine.clone(),
             last_dir: std::sync::Arc::new(Mutex::new(None)),
-            drop_policy: std::sync::Arc::new(AtomicU8::new(policy_code(ConflictPolicy::Rename))),
+            prefs: store,
+            searches: std::sync::Arc::new(Mutex::new(HashMap::new())),
+            search_seq: std::sync::Arc::new(AtomicU64::new(1)),
+            thumbs: std::sync::Arc::new(Mutex::new(thumbs::Cache::new(256))),
         })
         .setup(move |app| {
             #[cfg(windows)]
@@ -1033,7 +1391,7 @@ fn main() {
                 let engine = state.engine.clone();
                 let transfers = state.transfers.clone();
                 let last_dir = state.last_dir.clone();
-                let policy = state.drop_policy.clone();
+                let store = state.prefs.clone();
 
                 // 拖入是增强功能：OLE 初始化或注册失败时只禁用拖入，不让应用起不来。
                 if let Err(e) = shell::drag::init_ole() {
@@ -1044,8 +1402,14 @@ fn main() {
                             let Some(dir) = last_dir.lock().ok().and_then(|g| g.clone()) else {
                                 return;
                             };
-                            let conflict = policy_from_code(policy.load(Ordering::Relaxed))
-                                .concrete()
+                            let conflict = store
+                                .lock()
+                                .ok()
+                                .map(|s| {
+                                    ConflictPolicy::parse(&s.data().drop_policy)
+                                        .concrete()
+                                        .unwrap_or(XConflict::Rename)
+                                })
                                 .unwrap_or(XConflict::Rename);
                             for path in paths {
                                 let _ = submit_path(
@@ -1097,7 +1461,18 @@ fn main() {
             clipboard_read_files,
             clipboard_write_files,
             set_drop_policy,
-            drag_start
+            drag_start,
+            prefs_get,
+            favorite_toggle,
+            history_clear,
+            batch_rename_preview,
+            batch_rename_apply,
+            batch_rename_reverse,
+            search_start,
+            search_poll,
+            search_cancel,
+            search_close,
+            thumbnail
         ])
         .run(tauri::generate_context!())
         .expect("failed to run AI Explorer");

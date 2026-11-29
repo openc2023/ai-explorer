@@ -14,8 +14,17 @@
           <span>AI Explorer</span>
           <span class="brand-tag">0.1</span>
         </div>
-        <div class="section-label">位置</div>
-        <div class="places" id="places"></div>
+        <div class="sidebar-scroll">
+          <div class="section-label">位置</div>
+          <div class="places" id="places"></div>
+          <div class="section-label">收藏</div>
+          <div class="places" id="favorites"></div>
+          <div class="section-label">
+            最近
+            <button class="mini-btn" id="history-clear" title="清空最近访问">清空</button>
+          </div>
+          <div class="places" id="history"></div>
+        </div>
         <div class="sidebar-foot">
           <div class="theme-row">
             <div class="themes" id="themes"></div>
@@ -55,12 +64,28 @@
       <div class="preview-body" id="preview-body"></div>
     </aside>
 
+    <aside class="search-panel hidden" id="search-panel">
+      <div class="search-head">
+        <input id="search-input" type="text" placeholder="搜索当前目录（支持 * ?）" autocomplete="off" spellcheck="false" />
+        <button class="preview-close" id="search-close" title="关闭搜索 (Esc)">×</button>
+      </div>
+      <div class="search-status" id="search-status"></div>
+      <div class="search-results" id="search-results"></div>
+    </aside>
+
+    <div class="ctxmenu hidden" id="ctxmenu"></div>
+
+    <div class="settings hidden" id="rename">
+      <div class="settings-card" id="rename-card"></div>
+    </div>
+
     <template id="pane-tpl">
       <section class="pane">
         <div class="pane-head">
           <div class="crumbs"></div>
           <div class="pane-actions">
             <button class="btn" data-act="up" title="上一级 (Backspace)">↑</button>
+            <button class="btn" data-act="search" title="搜索 (Ctrl+F)">⌕</button>
             <button class="btn" data-act="reload" title="刷新 (F5)">⟳</button>
             <button class="btn" data-act="newfolder" title="新建文件夹 (F7)">＋</button>
           </div>
