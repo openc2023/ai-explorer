@@ -19,6 +19,8 @@
 | [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md) | 可实测的验收门槛与故障注入测试（性能数字、断网、损坏文件、插件崩溃、kill -9） |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | M0–M7 分阶段计划，Windows 优先，Linux 后置 |
 | [`docs/adr/0001-ai-is-optional.md`](docs/adr/0001-ai-is-optional.md) | 决策记录：AI 为可选增强层（R1–R6 规则、边界清单、反例、CI 验证） |
+| [`docs/PLUGINS.md`](docs/PLUGINS.md) | 插件规格：清单字段、权限作用域、生命周期、进程限额、共享内存、版本策略、冻结范围、自证计划 |
+| [`docs/adr/0002-plugins-from-v1.md`](docs/adr/0002-plugins-from-v1.md) | 决策记录：插件从第一版预留，但只冻结自证过的接口 |
 
 ## 目录结构（规划）
 
@@ -28,14 +30,16 @@ ai-explorer/
 ├── apps/
 │   └── desktop/   Tauri 外壳 + 前端（UI 主进程，只做界面与输入）
 ├── crates/
-│   ├── core/      Rust 文件管理核心：任务调度、缓存、超时、取消
-│   ├── vfs/       统一文件系统抽象：local / smb / sftp / webdav / ftp / nfs / s3 / rclone
-│   ├── preview/   缩略图、3D（GLB/OBJ/STL/FBX）、PBR、视频信息
-│   ├── transfer/  流式传输、断点续传、后台队列
-│   ├── index/     搜索与体积分析索引
-│   └── mcp/       MCP 服务端（可选启用）
-├── plugins/       第三方插件宿主（独立进程）
-└── tools/         验收脚本、故障注入、基准测试
+│   ├── core/        Rust 文件管理核心：任务调度、缓存、超时、取消
+│   ├── vfs/         统一文件系统抽象：local / smb / sftp / webdav / ftp / nfs / s3 / rclone
+│   ├── preview/     内置预览：缩略图、视频信息、文本/代码
+│   ├── transfer/    流式传输、断点续传、后台队列
+│   ├── index/       搜索与体积分析索引
+│   ├── sdk/         插件契约：清单、类型、能力声明（内置 provider 与外部插件共用）
+│   ├── plugin-host/ 外部插件宿主：进程拉起、Job Object 限额、JSON-RPC、共享内存、看门狗
+│   └── mcp/         MCP 服务端（可选，属 AI 层，可删）
+├── plugins/         插件包与样例（外部进程型）
+└── tools/           验收脚本、故障注入、基准测试
 ```
 
 ## 设计取向
@@ -43,6 +47,7 @@ ai-explorer/
 - **UI 主进程不碰磁盘。** 前端通过异步 IPC 调核心；核心再把重活丢给独立 worker。UI 线程里没有阻塞式文件操作。
 - **Tauri 不等于天然省内存。** 系统 WebView 只省下打包体积，前端资源、缓存、DOM 规模仍要严格约束（上限见验收文档）。
 - **先做成没有 AI 也足够好的文件管理器。** AI、MCP、命令行是叠加层：默认关、编译期可裁剪、UI 懒加载，**整体删掉两个 crate 也能编译运行**（删除测试）。AI 只能调用 core 的公开 API，不能直连文件系统内部实现，也不能绕过超时与权限。
+- **功能靠插件长出来，核心不膨胀。** 第三方插件独立进程、按需激活、默认只读、可用作用域 token 而非原始路径；但热路径（本地列举、缩略图、SMB/SFTP）保持内置——不为"纯洁"把 100ms 首屏换成 300ms。接口只冻结能自证的 5 类，其余标 experimental。
 
 ## 环境准备（尚未安装）
 

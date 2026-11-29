@@ -165,7 +165,38 @@ Tauri 使用系统 WebView，**不能保证天然低内存**：前端资源体�
 | AI 终端（当前目录调 OpenCode 等） | 上下文内 AI | P2（可禁用） |
 | MCP 接口（允许其他 AI 操作文件） | 自动化 | P2（可禁用，默认关） |
 
-## 7. 跨平台文件系统抽象
+## 7. 插件体系（第一版预留接口）
+
+核心负责：文件操作、目录浏览、远程连接、系统集成、搜索索引、任务队列。其余能力通过插件扩展，**增功能不改核心**。
+
+| # | 规则 |
+|---|---|
+| P1 | 第三方插件默认**独立进程**、默认**不常驻**、默认**只读** |
+| P2 | 只冻结能立刻自证的 5 类接口（Storage / Preview / Thumbnail / ContextMenu / Command），其余标 `experimental` |
+| P3 | 权限是**带作用域的能力**（目录 token），不向插件传原始路径 |
+| P4 | 热路径（本地列举、缩略图、SMB/SFTP）保持内置，但遵守同一套能力声明，不搞"内置就可以乱来" |
+| P5 | `api_version` 支持 N 与 N−1；破坏性变更需重叠两个 minor 并提前公告 |
+| P6 | 插件可独立安装/更新/禁用/卸载；卡死可单杀，崩溃不影响主体，崩溃循环自动隔离 |
+| P7 | 写/删/起进程在**运行时二次确认**，安装时不预先授予 |
+
+插件类型与冻结状态：
+
+| 类型 | 后续能力 | 状态 |
+|---|---|---|
+| Preview Provider | Blender、PSD、CAD、3D 预览 | v1 |
+| Thumbnail Provider | 自定义缩略图 | v1 |
+| Storage Provider | 网盘、NAS、远程文件系统 | v1 |
+| Context Menu | 自定义右键菜单 | v1 |
+| Command Provider | Python、PowerShell、CLI | v1 |
+| Search Provider | 自定义搜索引擎 | experimental |
+| Panel Provider | 侧边栏与工具面板 | experimental |
+| AI Provider | 接入各种大模型 | experimental（属 AI 层） |
+| Automation Provider | 自动分类、整理、同步 | experimental |
+| MCP Provider | 供其他 AI 读取和操作文件 | experimental（属 AI 层） |
+
+完整规格（清单字段、权限表、生命周期、Job Object 限额、共享内存、版本策略、自证计划、反模式）见 [`PLUGINS.md`](PLUGINS.md)，决策依据见 [`adr/0002-plugins-from-v1.md`](adr/0002-plugins-from-v1.md)。
+
+## 8. 跨平台文件系统抽象
 
 ```
 AI Explorer
@@ -185,14 +216,17 @@ AI Explorer
 - 远程传输与本地文件操作**不开发两套界面**。
 - 每个 provider 声明自己的能力集（是否可写、可随机读、可 watch、可靠 mtime、是否大小写敏感、是否支持软链接/权限位），UI 据此禁用不支持的操作，而不是报错后才发现。
 
-## 8. 明确不做
+## 9. 明确不做
 
 - 不做强制替换 Explorer，不做注入。
 - 不要求订阅，不做云端依赖，不做账号体系。
 - 不把 AI 作为必需运行条件。
+- 不做内置大模型，不做强制云端服务。
+- 第三方插件不进主进程；不做"信任即可"的例外。
+- 首发不做插件商店与自动分发，只支持本地安装（签名校验先做）。
 - 首发不做 macOS 系统级集成（可先做基础浏览，后续补）。
 
-## 9. 参考与依据
+## 10. 参考与依据
 
 - OneCommander 的使用教训：功能强大但集成方式带来的卡顿与稳定性问题，是我们要绕开的坑。
 - Tauri：系统 WebView 省体积，不代表省内存。
