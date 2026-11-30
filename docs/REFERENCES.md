@@ -31,6 +31,8 @@
 | [QL-Win/QuickLook](https://github.com/QL-Win/QuickLook) | 48f37a3 | **GPL-3.0** | 空格预览交互 | **只借交互**（空格开/关、方向键切换），不读进编译单元，不链接 |
 | [microsoft/PowerToys](https://github.com/microsoft/PowerToys) | abe9f4e | MIT | Run 的评分、全局热键、PowerRename | 借设计：全局热键用 `RegisterHotKey`（不装键盘钩子），批量重命名早已自研 |
 
+| [zip-rs/zip2](https://github.com/zip-rs/zip2)（`zip` crate 9.9） | MIT | zip 读取 | **直接依赖**（`crates/archive`），只开 `deflate-flate2` + flate2 `rust_backend`；7z/rar/tar 等交给 Windows 自带 `tar.exe`（libarchive，系统组件，不分发） |
+
 **刻意不引入**：Keel/fx 的 anyhow、winit 依赖；MTT 的常驻服务；任何项目的整套依赖树。
 新增依赖只有 `usn-journal-rs`（其依赖 bitflags/log/lru/thiserror 均很小）。
 `cc` 原本就在依赖树中，只用于编译 30 行的 `native/guard.cpp`。

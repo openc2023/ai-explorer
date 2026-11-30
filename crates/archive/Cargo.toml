@@ -1,0 +1,16 @@
+[package]
+name = "archive"
+description = "压缩包浏览：zip 用 zip crate（UTF-8 文件名正确），7z/rar/tar/gz/iso 等用 Windows 自带 tar.exe（libarchive）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# MIT，https://github.com/zip-rs/zip2 ；只开解压所需的 deflate（flate2 已在依赖树中）
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+# zip 只选了 flate2，需显式指定纯 Rust 后端（miniz_oxide，已在依赖树中）
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Globalization"] }

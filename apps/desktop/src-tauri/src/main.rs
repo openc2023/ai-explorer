@@ -374,6 +374,47 @@ async fn list_dir(
     sort_desc: Option<bool>,
     filter: Option<String>,
 ) -> Result<PageDto, String> {
+    // 压缩包内：`C:\x.zip!\sub` 走 archive，一次返回整层（压缩包单层很少超过几千项）。
+    if let Some((arc, inner)) = archive::split_virtual(&path) {
+        let key = sort_key.clone();
+        let desc = sort_desc.unwrap_or(false);
+        let filter = filter.map(|f| f.to_lowercase()).filter(|f| !f.is_empty());
+        return run_in_pool(state.scheduler.clone(), ResourceClass::Index, Duration::from_secs(60), move || {
+            let all = archive::list(&arc)?;
+            let mut rows = archive::children(&all, &inner);
+            if let Some(f) = &filter {
+                rows.retain(|r| r.0.to_lowercase().contains(f.as_str()));
+            }
+            rows.sort_by(|a, b| {
+                b.1.cmp(&a.1).then_with(|| {
+                    let o = match key.as_deref() {
+                        Some("size") => a.2.cmp(&b.2),
+                        Some("mtime") => a.3.cmp(&b.3),
+                        _ => a.0.to_lowercase().cmp(&b.0.to_lowercase()),
+                    };
+                    if desc { o.reverse() } else { o }
+                })
+            });
+            let total = rows.len() as u64;
+            Ok(PageDto {
+                entries: rows
+                    .into_iter()
+                    .map(|(name, is_dir, size, mtime)| EntryDto {
+                        name,
+                        kind: if is_dir { "dir" } else { "file" },
+                        size: (!is_dir).then_some(size),
+                        mtime_ms: mtime,
+                        hidden: false,
+                        readonly: true,
+                    })
+                    .collect(),
+                next: None,
+                total: Some(total),
+                truncated: false,
+            })
+        })
+        .await;
+    }
     let sort = Sort {
         key: match sort_key.as_deref() {
             Some("size") => SortKey::Size,
@@ -1675,6 +1716,89 @@ fn open_data_dir(which: String) -> Result<(), String> {
     let dir = if which == "cache" { app_local_dir() } else { roaming_dir() };
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     shell::open_path(&dir).map_err(|e| e.to_string())
+}
+
+// ---------------- 压缩包 ----------------
+
+/// 打开包内文件：解压到缓存目录（按压缩包路径分目录）后用默认程序打开。
+#[tauri::command]
+async fn archive_open(state: State<'_, AppState>, path: String) -> Result<String, String> {
+    let (arc, inner) = archive::split_virtual(&path).ok_or("不是压缩包内路径")?;
+    let dest = app_local_dir()
+        .join("archive-open")
+        .join(format!("{:016x}", hash_path(&arc.to_string_lossy().to_lowercase())));
+    let out = run_in_pool(state.scheduler.clone(), ResourceClass::Index, Duration::from_secs(120), move || {
+        archive::extract_one(&arc, &inner, &dest)
+    })
+    .await?;
+    shell::open_path(&out).map_err(|e| e.to_string())?;
+    Ok(out.display().to_string())
+}
+
+/// 整包解压：`mode` = folder（解压到同名文件夹，重名自动加序号）| here（解压到压缩包所在目录）。返回目标目录。
+#[tauri::command]
+async fn archive_extract(state: State<'_, AppState>, path: String, mode: String) -> Result<String, String> {
+    let arc = PathBuf::from(&path);
+    let parent = arc.parent().ok_or("无效路径")?.to_path_buf();
+    let dest = if mode == "here" {
+        parent
+    } else {
+        let mut stem = arc.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "解压".into());
+        if stem.to_lowercase().ends_with(".tar") {
+            stem.truncate(stem.len() - 4);
+        }
+        let mut d = parent.join(&stem);
+        let mut n = 2;
+        while d.exists() {
+            d = parent.join(format!("{stem} ({n})"));
+            n += 1;
+        }
+        d
+    };
+    let d2 = dest.clone();
+    run_in_pool(state.scheduler.clone(), ResourceClass::Transfer, Duration::from_secs(3600), move || {
+        archive::extract_all(&arc, &d2)
+    })
+    .await?;
+    Ok(dest.display().to_string())
+}
+
+/// 解压包内选中项（文件或文件夹，保持相对结构）到 `dest`；`dest` 为空时放到压缩包所在目录。
+#[tauri::command]
+async fn archive_extract_items(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+    dest: Option<String>,
+) -> Result<String, String> {
+    let first = paths.first().ok_or("没有选中项")?;
+    let (arc, _) = archive::split_virtual(first).ok_or("不是压缩包内路径")?;
+    let dest = dest
+        .map(PathBuf::from)
+        .unwrap_or_else(|| arc.parent().map(Path::to_path_buf).unwrap_or_default());
+    let d2 = dest.clone();
+    run_in_pool(state.scheduler.clone(), ResourceClass::Transfer, Duration::from_secs(3600), move || {
+        let all = archive::list(&arc)?;
+        for p in &paths {
+            let (_, inner) = archive::split_virtual(p).ok_or("不是压缩包内路径")?;
+            let base = inner.rsplit_once('/').map(|(b, _)| format!("{b}/")).unwrap_or_default();
+            let prefix = format!("{inner}/");
+            let files: Vec<&archive::ArcEntry> = all
+                .iter()
+                .filter(|e| !e.is_dir && (e.path == inner || e.path.starts_with(&prefix)))
+                .collect();
+            for e in files {
+                let rel = e.path.strip_prefix(&base).unwrap_or(&e.path);
+                let target_dir = match rel.rsplit_once('/') {
+                    Some((d, _)) => d2.join(d.replace('/', "\\")),
+                    None => d2.clone(),
+                };
+                archive::extract_one(&arc, &e.path, &target_dir)?;
+            }
+        }
+        Ok(())
+    })
+    .await?;
+    Ok(dest.display().to_string())
 }
 
 // ---------------- 颜色标签 ----------------
@@ -3003,6 +3127,9 @@ fn main() {
             dir_size,
             dir_size_cancel,
             tags_get,
+            archive_open,
+            archive_extract,
+            archive_extract_items,
             tags_set,
             tags_move,
             open_terminal,

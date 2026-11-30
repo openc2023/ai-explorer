@@ -2207,10 +2207,56 @@
     }
   }
 
+  const ARCHIVE_RE = /\.(zip|7z|rar|tar|gz|tgz|bz2|tbz2|xz|txz|cab|iso|jar)$/i;
+
+  /** 是否在压缩包内（虚拟路径 `x.zip!\...`）。 */
+  function inArchive(path) {
+    return /\.(zip|7z|rar|tar|gz|tgz|bz2|tbz2|xz|txz|cab|iso|jar)!(\\|$)/i.test(path || "");
+  }
+
+  function archiveReadonly(p) {
+    if (!inArchive(p.path)) return false;
+    flash("压缩包内只读：先“解压”再操作");
+    return true;
+  }
+
+  async function extractArchive(path, mode) {
+    if (!isDesktop) return flash("浏览器预览模式不能解压");
+    flash("正在解压…");
+    try {
+      const dest = await invoke("archive_extract", { path, mode });
+      flash(`已解压到 ${dest}`);
+      reloadPane(getPane(activePath()));
+    } catch (err) {
+      flash(`解压失败：${err && err.message ? err.message : err}`);
+    }
+  }
+
+  async function extractItems(p) {
+    if (!isDesktop) return flash("浏览器预览模式不能解压");
+    flash("正在解压选中项…");
+    try {
+      const dest = await invoke("archive_extract_items", { paths: selectedPaths(p), dest: null });
+      flash(`已解压到 ${dest}`);
+    } catch (err) {
+      flash(`解压失败：${err && err.message ? err.message : err}`);
+    }
+  }
+
   function openEntry(p, entry) {
     if (!entry) return;
+    const full = joinPath(p.path, entry.name);
     if (entry.kind === "dir") {
-      navigate(joinPath(p.path, entry.name));
+      navigate(full);
+    } else if (inArchive(p.path)) {
+      // 包内文件：解压到缓存后用默认程序打开
+      if (!isDesktop) return flash("浏览器预览模式不能打开包内文件");
+      invoke("archive_open", { path: full }).catch((err) =>
+        flash(`打开失败：${err && err.message ? err.message : err}`)
+      );
+    } else if (ARCHIVE_RE.test(entry.name)) {
+      // 像文件夹一样进入压缩包（OneCommander / 资源管理器同款）；嵌套压缩包按普通文件处理
+      navigate(full + "!");
     } else {
       apiOpenPath(joinPath(p.path, entry.name)).catch((err) => {
         flash(`打开失败：${err && err.message ? err.message : err}`);
@@ -2295,6 +2341,7 @@
   }
 
   async function newFolder(p) {
+    if (archiveReadonly(p)) return;
     try {
       const name = await apiNewFolder(p.path);
       pushUndo({ label: `新建 ${name}`, run: () => apiDelete(joinPath(p.path, name), false) });
@@ -3183,10 +3230,12 @@
   }
 
   function copySelected(p) {
+    if (archiveReadonly(p)) return;
     setClipboardFromSelection(p, "copy");
   }
 
   function cutSelected(p) {
+    if (archiveReadonly(p)) return;
     setClipboardFromSelection(p, "move");
   }
 
@@ -3352,6 +3401,7 @@
   }
 
   async function pasteInto(p) {
+    if (archiveReadonly(p)) return;
     // 优先读系统剪贴板（与资源管理器互通）；没有文件时退回应用内剪贴板。
     let paths = [];
     let externalMoving = false;
@@ -3381,6 +3431,7 @@
   }
 
   async function deleteSelected(p, permanent = false) {
+    if (archiveReadonly(p)) return;
     const entries = selectedEntries(p);
     if (!entries.length) return;
     if (permanent) {
@@ -3422,6 +3473,7 @@
   }
 
   async function renameSelected(p) {
+    if (archiveReadonly(p)) return;
     const e = selectedEntry(p);
     if (!e) return;
     const name = window.prompt("重命名为", e.name);
@@ -3501,8 +3553,26 @@
     const single = entries.length === 1 ? entries[0] : null;
     const dirPath =
       single && single.kind === "dir" ? joinPath(p.path, single.name) : null;
+    const archiveFile = single && single.kind === "file" && ARCHIVE_RE.test(single.name) && !inArchive(p.path)
+      ? joinPath(p.path, single.name)
+      : null;
+    if (inArchive(p.path)) {
+      showContextMenu(x, y, [
+        single && { label: single.kind === "dir" ? "打开" : "打开（解压到缓存）", action: () => openEntry(p, single) },
+        { separator: true },
+        { label: `解压${entries.length > 1 ? `选中 ${entries.length} 项` : ""}到压缩包所在文件夹`, action: () => extractItems(p) },
+        { label: "复制路径", action: () => copyText(selectedPaths(p).join("\r\n")) },
+      ]);
+      return;
+    }
     showContextMenu(x, y, [
       single && { label: "打开", action: () => openEntry(p, single) },
+      archiveFile && { label: "浏览压缩包内容", action: () => navigate(archiveFile + "!") },
+      archiveFile && {
+        label: `解压到“${single.name.replace(/(\.tar)?\.[^.]+$/i, "")}”文件夹`,
+        action: () => extractArchive(archiveFile, "folder"),
+      },
+      archiveFile && { label: "解压到此处", action: () => extractArchive(archiveFile, "here") },
       single &&
         single.kind === "dir" && {
           label: "在新标签页打开",
@@ -3757,6 +3827,7 @@
   let renameTimer = null;
 
   async function openBatchRename(p) {
+    if (archiveReadonly(p)) return;
     const entries = selectedEntries(p);
     if (entries.length < 2) {
       renameSelected(p);
@@ -4969,7 +5040,7 @@
     setInterval(async () => {
       if (document.hidden) return;
       const p = getPane(activePath());
-      if (p.pumping || p.error) return;
+      if (p.pumping || p.error || inArchive(p.path)) return; // 压缩包内是只读快照，不监视
       try {
         const revision = await apiDirRevision(p.path);
         if (revision != null) {
