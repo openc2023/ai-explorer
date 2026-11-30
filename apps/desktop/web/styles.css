@@ -952,8 +952,79 @@ button:focus-visible,
   grid-template-rows: auto 1fr;
 }
 
-.panes.split .pane.focused .pane-head {
-  box-shadow: inset 0 -2px 0 var(--accent-line);
+/* 双栏：活动栏整圈描边、标题着色；非活动栏标题变淡（Grids 同款） */
+.panes.split .pane.focused {
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+}
+
+.panes.split .pane:not(.focused) .pane-head {
+  opacity: 0.72;
+}
+
+.panes:not(.split) .dual-only {
+  display: none;
+}
+
+.btn.on {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.btn:disabled {
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+.splitter {
+  background: var(--line-soft);
+  cursor: col-resize;
+  position: relative;
+  z-index: 2;
+}
+
+.panes.vertical .splitter {
+  cursor: row-resize;
+}
+
+.splitter:hover,
+.splitter.active {
+  background: var(--accent-line);
+}
+
+/* 加载超过 0.3 秒才出现的细进度条 */
+.pane {
+  position: relative;
+}
+
+.pane.busy::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 2px;
+  z-index: 3;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  background-size: 40% 100%;
+  background-repeat: no-repeat;
+  animation: pane-busy 1.1s ease-in-out infinite;
+}
+
+@keyframes pane-busy {
+  from {
+    background-position: -40% 0;
+  }
+  to {
+    background-position: 140% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pane.busy::before {
+    animation: none;
+    background: var(--accent);
+    opacity: 0.5;
+  }
 }
 
 .miller {
@@ -2307,4 +2378,24 @@ button:focus-visible,
 .tag-chip:hover {
   background: var(--panel-3);
   color: var(--fg);
+}
+
+/* 窄栏自适应（双栏拖窄、上下排列时）：先收起“类型”，再收起“修改时间”，名称与大小始终可见。
+   被收起的格子不占位，后面的格子顺延进前一条轨道，列头与行同步。 */
+.pane {
+  container-type: inline-size;
+}
+
+@container (max-width: 560px) {
+  .row .type,
+  .colcell[data-col="type"] {
+    display: none;
+  }
+}
+
+@container (max-width: 420px) {
+  .row .mtime,
+  .colcell[data-col="mtime"] {
+    display: none;
+  }
 }

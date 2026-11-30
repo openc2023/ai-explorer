@@ -522,7 +522,7 @@
     try {
       const data = {
         tabIndex: state.tabIndex,
-        tabs: state.tabs.map((t) => ({ left: t.left, right: t.right, active: t.active })),
+        tabs: state.tabs.map((t) => ({ left: t.left, right: t.right, active: t.active, sync: Boolean(t.sync) })),
         view: state.view,
         showHidden: state.showHidden,
       };
@@ -546,6 +546,7 @@
           left: t.left,
           right: typeof t.right === "string" && t.right ? t.right : null,
           active: t.active === "right" && t.right ? "right" : "left",
+          sync: Boolean(t.sync),
         }));
       if (!tabs.length) return null;
       const index = Math.min(Math.max(0, Number(data.tabIndex) || 0), tabs.length - 1);
@@ -884,6 +885,8 @@
     keyboard: "M3.5 7h17v10h-17zM7 10.5h.01M10 10.5h.01M13 10.5h.01M16 10.5h.01M8 14h8",
     terminal: "M4 5h16v14H4zM7.5 9.5l3 2.5-3 2.5M12.5 15h4",
     close: "M6 6l12 12M18 6L6 18",
+    link: "M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1",
+    swap: "M7 7h12l-3-3M17 17H5l3 3",
   };
 
   function svgIcon(name, size = 16) {
@@ -1146,6 +1149,29 @@
 
     attachPathEditor(root.querySelector(".pane-head"), p);
     fillIcons(root);
+    {
+      // 无路可退时按钮变淡（Grids 同款）；同步按钮反映当前状态
+      const nav = navOf(currentTab(), side);
+      const q = (a) => root.querySelector(`[data-act="${a}"]`);
+      if (q("back")) q("back").disabled = nav.index <= 0;
+      if (q("forward")) q("forward").disabled = nav.index >= nav.stack.length - 1;
+      if (q("up")) q("up").disabled = parentOf(path) === path || !parentOf(path);
+      const sync = q("sync");
+      if (sync) {
+        sync.classList.toggle("on", Boolean(currentTab().sync));
+        sync.addEventListener("click", (e) => {
+          e.stopPropagation();
+          toggleSync();
+        });
+      }
+      const swap = q("swap");
+      if (swap) {
+        swap.addEventListener("click", (e) => {
+          e.stopPropagation();
+          swapPanes();
+        });
+      }
+    }
 
     const colhead = root.querySelector(".colhead");
     p.root = root;
@@ -1272,10 +1298,13 @@
       pane.dropZoneRows = [];
     }
 
+    applySplitLayout(container);
     const sides = tab.right ? ["left", "right"] : ["left"];
     for (const side of sides) {
       const path = side === "right" ? tab.right : tab.left;
       const { root, p } = state.view === "miller" ? buildMiller(side) : buildPane(path, side);
+      if (side === "right") container.appendChild(makeSplitter(container));
+      root.dataset.path = path;
       container.appendChild(root);
       if (p.primaryListEl) p.primaryListEl.scrollTop = p.scrollTop;
       if (!p.entries.length && !p.pumping && !p.done && !p.error) pump(p);
@@ -1567,7 +1596,25 @@
   }
 
   /** 数据变化后通知所有已注册的视图刷新。 */
+  function markBusy(p, on) {
+    for (const el of document.querySelectorAll(".pane")) {
+      if (el.dataset.path === p.path) el.classList.toggle("busy", on);
+    }
+  }
+
   function notify(p) {
+    if (p.pumping) {
+      if (!p.busyTimer) {
+        p.busyTimer = setTimeout(() => {
+          p.busyTimer = null;
+          if (p.pumping) markBusy(p, true);
+        }, 300);
+      }
+    } else {
+      if (p.busyTimer) clearTimeout(p.busyTimer);
+      p.busyTimer = null;
+      markBusy(p, false);
+    }
     for (const view of p.views) view();
     if (p.filter) updateQuickFilterBar(p);
     renderStatus();
@@ -2169,6 +2216,25 @@
       p.done = page.next == null || p.truncated;
     } catch (err) {
       p.error = String(err && err.message ? err.message : err);
+      if (/路径不存在/.test(p.error) && !p.entries.length && !inArchive(p.path)) {
+        const up = parentOf(p.path);
+        const missing = p.path;
+        if (up && up !== missing) {
+          setTimeout(() => {
+            for (const side of ["left", "right"]) {
+              const t = currentTab();
+              if ((side === "left" ? t.left : t.right) === missing) {
+                if (side === "left") t.left = up;
+                else t.right = up;
+              }
+            }
+            p.error = null;
+            p.done = false;
+            flash(`文件夹不存在：${missing} · 已转到上级`);
+            renderAll();
+          }, 0);
+        }
+      }
     }
     p.pumping = false;
 
@@ -2327,25 +2393,43 @@
     }
   }
 
-  function recordNavigation(path) {
+  function activeSide() {
+    const t = currentTab();
+    return t.active === "right" && t.right ? "right" : "left";
+  }
+
+  /** 每个标签页的每一栏各有一条前进/后退历史（Grids / RustyFiles 同款）。 */
+  function navOf(tab, side) {
+    tab.nav = tab.nav || {};
+    if (!tab.nav[side]) {
+      const start = side === "right" ? tab.right : tab.left;
+      tab.nav[side] = { stack: start ? [start] : [], index: start ? 0 : -1 };
+    }
+    return tab.nav[side];
+  }
+
+  function recordNavigation(path, side = activeSide()) {
     if (!path) return;
-    if (state.nav.index >= 0 && state.nav.stack[state.nav.index] === path) return;
-    state.nav.stack = state.nav.stack.slice(0, state.nav.index + 1);
-    state.nav.stack.push(path);
-    if (state.nav.stack.length > 100) state.nav.stack.shift();
-    state.nav.index = state.nav.stack.length - 1;
+    const n = navOf(currentTab(), side);
+    if (n.index >= 0 && n.stack[n.index] === path) return;
+    n.stack = n.stack.slice(0, n.index + 1);
+    n.stack.push(path);
+    if (n.stack.length > 100) n.stack.shift();
+    n.index = n.stack.length - 1;
   }
 
   function goBack() {
-    if (state.nav.index <= 0) return;
-    state.nav.index -= 1;
-    navigate(state.nav.stack[state.nav.index], false);
+    const n = navOf(currentTab(), activeSide());
+    if (n.index <= 0) return;
+    n.index -= 1;
+    navigate(n.stack[n.index], false);
   }
 
   function goForward() {
-    if (state.nav.index >= state.nav.stack.length - 1) return;
-    state.nav.index += 1;
-    navigate(state.nav.stack[state.nav.index], false);
+    const n = navOf(currentTab(), activeSide());
+    if (n.index >= n.stack.length - 1) return;
+    n.index += 1;
+    navigate(n.stack[n.index], false);
   }
 
   function navigate(path, record = true) {
@@ -2365,12 +2449,255 @@
     }
     if (record) recordNavigation(path);
     recordLocalHistory(path);
-    const changed = path !== activePath();
+    const before = activePath();
+    const changed = path !== before;
     setActivePath(path);
+    syncOtherPane(before, path);
     if (state.view === "miller" && changed) {
       const target = getPane(path);
       if (target.selected < 0) target.autoSelect = true;
     }
+    renderAll();
+  }
+
+  // ---------------- 双栏操作 ----------------
+
+  function otherSide() {
+    return activeSide() === "right" ? "left" : "right";
+  }
+
+  function otherPath() {
+    const t = currentTab();
+    if (!t.right) return null;
+    return activeSide() === "right" ? t.left : t.right;
+  }
+
+  function setSidePath(side, path) {
+    const t = currentTab();
+    if (side === "right") t.right = path;
+    else t.left = path;
+    recordNavigation(path, side);
+  }
+
+  /** 两栏同步导航：进入同名子文件夹、返回上级时另一栏跟着走；另一栏没有同名文件夹就不动。 */
+  function syncOtherPane(from, to) {
+    const t = currentTab();
+    if (!t.right || !t.sync || !from || from === to) return;
+    const side = otherSide();
+    const other = otherPath();
+    if (parentOf(to).toLowerCase() === from.toLowerCase()) {
+      const name = baseName(to);
+      const op = panes.get(other);
+      const hit = op && op.entries.find((e) => e.kind === "dir" && e.name.toLowerCase() === name.toLowerCase());
+      if (hit) setSidePath(side, joinPath(other, hit.name));
+      else flash(`同步导航：另一栏没有「${name}」，保持不动`);
+    } else if (parentOf(from).toLowerCase() === to.toLowerCase()) {
+      const up = parentOf(other);
+      if (up && up !== other) setSidePath(side, up);
+    }
+  }
+
+  function toggleSync() {
+    const t = currentTab();
+    if (!t.right) {
+      flash("先按 Ctrl+\\ 打开双栏");
+      return;
+    }
+    t.sync = !t.sync;
+    flash(t.sync ? "同步导航已开启：进入同名子文件夹 / 返回上级时两栏一起走" : "同步导航已关闭");
+    renderAll();
+  }
+
+  /** 交换两栏（连同各自历史）。 */
+  function swapPanes() {
+    const t = currentTab();
+    if (!t.right) return flash("先按 Ctrl+\\ 打开双栏");
+    [t.left, t.right] = [t.right, t.left];
+    if (t.nav) [t.nav.left, t.nav.right] = [t.nav.right, t.nav.left];
+    renderAll();
+    flash("已交换两栏");
+  }
+
+  /** 在另一栏打开：选中的是文件夹就打开它，否则打开当前文件夹。没开双栏时自动打开。 */
+  function openInOtherPane() {
+    const t = currentTab();
+    const p = getPane(activePath());
+    const sel = selectedEntries(p);
+    const target = sel.length === 1 && sel[0].kind === "dir" ? joinPath(p.path, sel[0].name) : p.path;
+    if (!t.right) {
+      t.right = target;
+      t.active = "left";
+      if (t.nav) delete t.nav.right;
+    } else {
+      setSidePath(otherSide(), target);
+    }
+    renderAll();
+  }
+
+  /** 跨栏复制 / 移动（Shift+F5 / Shift+F6，RustyFiles 同款），走传输引擎与冲突策略。 */
+  async function transferToOtherPane(mode) {
+    const t = currentTab();
+    if (!t.right) return flash("先按 Ctrl+\\ 打开双栏，再复制 / 移动到另一栏");
+    const p = getPane(activePath());
+    const dst = otherPath();
+    const paths = selectedPaths(p);
+    if (!paths.length) return flash("先选中要" + (mode === "move" ? "移动" : "复制") + "的项目");
+    if (inArchive(dst)) return flash("另一栏在压缩包内（只读），不能放入");
+    if (inArchive(p.path)) {
+      if (mode === "move") return flash("压缩包内只读：只能解压（复制）出来");
+      if (!isDesktop) return flash("浏览器预览模式不能解压");
+      try {
+        await invoke("archive_extract_items", { paths, dest: dst });
+        flash(`已解压 ${paths.length} 项到另一栏`);
+        reloadPane(getPane(dst));
+      } catch (err) {
+        flash(`解压失败：${err && err.message ? err.message : err}`);
+      }
+      return;
+    }
+    const policy = state.prefs.dropPolicy && state.prefs.dropPolicy !== "ask" ? state.prefs.dropPolicy : "rename";
+    try {
+      await apiPaste(paths, dst, mode, policy);
+      showTransfers();
+      flash(`${mode === "move" ? "移动" : "复制"} ${paths.length} 项到另一栏：${dst}`);
+    } catch (err) {
+      flash(`${mode === "move" ? "移动" : "复制"}失败：${err && err.message ? err.message : err}`);
+    }
+  }
+
+  /** 加载完整个目录（比较前需要全部条目）。 */
+  async function loadAll(p) {
+    let guard = 0;
+    while (!p.done && !p.error && guard++ < 1000) {
+      if (p.pumping) await new Promise((r) => setTimeout(r, 30));
+      else await pump(p);
+    }
+  }
+
+  /** 比较两栏（Shift+F2，Grids 同款）：两边都选中「只在本侧」或「本侧更新（>2 秒）」的文件，
+   *  时间相同但大小不同的两边都选中；文件夹不参与。 */
+  async function compareTwoPanes() {
+    const t = currentTab();
+    if (!t.right) return flash("先按 Ctrl+\\ 打开双栏");
+    const L = getPane(t.left);
+    const R = getPane(t.right);
+    if (L === R) return flash("两栏是同一个文件夹，没什么可比的");
+    flash("比较中…");
+    await Promise.all([loadAll(L), loadAll(R)]);
+    const files = (p) => {
+      const m = new Map();
+      p.entries.forEach((e, i) => e.kind === "file" && m.set(e.name.toLowerCase(), { e, i }));
+      return m;
+    };
+    const a = files(L);
+    const b = files(R);
+    const pick = (mine, theirs) => {
+      const sel = new Set();
+      for (const [k, { e, i }] of mine) {
+        const o = theirs.get(k);
+        if (!o) sel.add(i);
+        else {
+          const dt = (e.mtimeMs || 0) - (o.e.mtimeMs || 0);
+          if (dt > 2000 || (Math.abs(dt) <= 2000 && e.size !== o.e.size)) sel.add(i);
+        }
+      }
+      return sel;
+    };
+    const sa = pick(a, b);
+    const sb = pick(b, a);
+    for (const [p, sel] of [[L, sa], [R, sb]]) {
+      p.selection = sel;
+      p.selected = sel.size ? Math.min(...sel) : -1;
+      p.anchor = p.selected;
+      notify(p);
+    }
+    flash(
+      sa.size || sb.size
+        ? `左侧 ${sa.size} 项、右侧 ${sb.size} 项不同或更新，已选中（Shift+F5 复制到另一栏即可同步）`
+        : "两栏的文件一致（按名称、修改时间、大小比较）"
+    );
+  }
+
+  function setSplitDir(dir) {
+    state.splitDir = dir;
+    saveSplit();
+    renderAll();
+  }
+
+  function saveSplit() {
+    try {
+      localStorage.setItem("ae.split", JSON.stringify({ r: state.splitRatio, dir: state.splitDir }));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function loadSplit() {
+    try {
+      const v = JSON.parse(localStorage.getItem("ae.split") || "null");
+      if (v) {
+        state.splitRatio = Math.min(0.85, Math.max(0.15, Number(v.r) || 0.5));
+        state.splitDir = v.dir === "v" ? "v" : "h";
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function applySplitLayout(container) {
+    const r = state.splitRatio || 0.5;
+    const tpl = `minmax(0, ${r}fr) 6px minmax(0, ${1 - r}fr)`;
+    container.classList.toggle("vertical", state.splitDir === "v");
+    if (!currentTab().right) {
+      container.style.gridTemplateColumns = "";
+      container.style.gridTemplateRows = "";
+    } else if (state.splitDir === "v") {
+      container.style.gridTemplateColumns = "1fr";
+      container.style.gridTemplateRows = tpl;
+    } else {
+      container.style.gridTemplateRows = "1fr";
+      container.style.gridTemplateColumns = tpl;
+    }
+  }
+
+  function makeSplitter(container) {
+    const el = document.createElement("div");
+    el.className = "splitter";
+    el.title = "拖动调整两栏比例 · 双击平分";
+    el.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      el.setPointerCapture(e.pointerId);
+      el.classList.add("active");
+      const rect = container.getBoundingClientRect();
+      const move = (ev) => {
+        const r = state.splitDir === "v" ? (ev.clientY - rect.top) / rect.height : (ev.clientX - rect.left) / rect.width;
+        state.splitRatio = Math.min(0.85, Math.max(0.15, r));
+        applySplitLayout(container);
+      };
+      const up = () => {
+        el.classList.remove("active");
+        el.removeEventListener("pointermove", move);
+        el.removeEventListener("pointerup", up);
+        saveSplit();
+      };
+      el.addEventListener("pointermove", move);
+      el.addEventListener("pointerup", up);
+    });
+    el.addEventListener("dblclick", () => {
+      state.splitRatio = 0.5;
+      applySplitLayout(container);
+      saveSplit();
+    });
+    return el;
+  }
+
+  const closedTabs = [];
+
+  function reopenClosedTab() {
+    const t = closedTabs.pop();
+    if (!t) return flash("没有刚关闭的标签页");
+    state.tabs.push(t);
+    state.tabIndex = state.tabs.length - 1;
     renderAll();
   }
 
@@ -2382,6 +2709,8 @@
 
   function closeTab(index) {
     if (state.tabs.length === 1) return;
+    closedTabs.push(state.tabs[index]);
+    if (closedTabs.length > 20) closedTabs.shift();
     state.tabs.splice(index, 1);
     state.tabIndex = Math.max(0, Math.min(state.tabIndex, state.tabs.length - 1));
     renderAll();
@@ -3110,29 +3439,6 @@
     }
   }
 
-  async function startTransferToOtherPane() {
-    const tab = currentTab();
-    if (!tab.right) {
-      flash("先按 Ctrl+\\ 打开双栏，再复制到另一栏");
-      return;
-    }
-    const pane = getPane(activePath());
-    const entry = selectedEntry(pane);
-    if (!entry) {
-      flash("先选中一个文件");
-      return;
-    }
-    const src = joinPath(pane.path, entry.name);
-    const dst = tab.active === "right" ? tab.left : tab.right;
-    try {
-      await apiTransferStart(src, dst);
-      showTransfers();
-      flash(`已加入传输队列：${entry.name}`);
-    } catch (err) {
-      flash(String(err && err.message ? err.message : err));
-    }
-  }
-
   // ---------------- 快速预览（空格） ----------------
 
   let previewOpen = false;
@@ -3653,6 +3959,9 @@
         action: () => cutSelected(p),
       },
       { label: "粘贴到此处", hint: "Ctrl+V", action: () => pasteInto(p) },
+      currentTab().right && { label: "复制到另一栏", hint: "Shift+F5", action: () => transferToOtherPane("copy") },
+      currentTab().right && { label: "移动到另一栏", hint: "Shift+F6", action: () => transferToOtherPane("move") },
+      dirPath && { label: "在另一栏打开", hint: "Ctrl+Shift+O", action: () => openInOtherPane() },
       dirPath && {
         label: "粘贴到此文件夹",
         action: () => pasteIntoFolder(dirPath),
@@ -3773,6 +4082,12 @@
       ["Ctrl+\\ / Tab", "双栏 / 切换焦点"],
       ["Ctrl+M", "列表 / 多列视图"],
       ["Ctrl+K / Ctrl+Shift+P", "命令面板：命令、收藏、最近、路径"],
+      ["Shift+F5 / Shift+F6", "复制 / 移动选中项到另一栏"],
+      ["Shift+F2", "比较两栏，选中不同或更新的文件"],
+      ["Ctrl+U", "交换两栏"],
+      ["Ctrl+Shift+O", "在另一栏打开（选中的文件夹或当前文件夹）"],
+      ["Ctrl+Shift+\\", "双栏上下 / 左右排列"],
+      ["Ctrl+Shift+T", "重新打开刚关闭的标签页"],
       ["直接打字", "快速过滤当前文件夹（Esc 清除）"],
       ["Ctrl+`", "在当前文件夹打开终端"],
       ["Ctrl+Alt+E", "全局唤出窗口（任意程序中）"],
@@ -4313,6 +4628,14 @@
       cmd("新标签页", "Ctrl+T", () => newTab(activePath())),
       cmd("关闭标签页", "Ctrl+W", () => closeTab(state.tabIndex)),
       cmd("切换双栏", "Ctrl+\\", () => toggleSplit()),
+      cmd("复制选中项到另一栏", "Shift+F5", () => transferToOtherPane("copy")),
+      cmd("移动选中项到另一栏", "Shift+F6", () => transferToOtherPane("move")),
+      cmd("比较两栏（选中不同的文件）", "Shift+F2", () => compareTwoPanes()),
+      cmd("交换两栏", "Ctrl+U", () => swapPanes()),
+      cmd("在另一栏打开", "Ctrl+Shift+O", () => openInOtherPane()),
+      cmd("同步导航两栏（开 / 关）", "", () => toggleSync()),
+      cmd("双栏改为上下 / 左右排列", "Ctrl+Shift+\\", () => setSplitDir(state.splitDir === "v" ? "h" : "v")),
+      cmd("重新打开刚关闭的标签页", "Ctrl+Shift+T", () => reopenClosedTab()),
       cmd("切换视图（列表 / 多列）", "Ctrl+M", () => toggleView()),
       cmd("显示 / 隐藏隐藏文件", "Ctrl+H", () => toggleHidden()),
       cmd("刷新", "F5", () => reloadPane(p)),
@@ -4717,6 +5040,11 @@
       if (pick) applyTheme(pick.id);
       return;
     }
+    if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "t") {
+      e.preventDefault();
+      reopenClosedTab();
+      return;
+    }
     if (e.ctrlKey && e.key.toLowerCase() === "t") {
       e.preventDefault();
       newTab(activePath());
@@ -4801,6 +5129,31 @@
       closePreview();
       return;
     }
+    if (e.shiftKey && e.key === "F2") {
+      e.preventDefault();
+      compareTwoPanes();
+      return;
+    }
+    if (e.shiftKey && (e.key === "F5" || e.key === "F6")) {
+      e.preventDefault();
+      transferToOtherPane(e.key === "F6" ? "move" : "copy");
+      return;
+    }
+    if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "u") {
+      e.preventDefault();
+      swapPanes();
+      return;
+    }
+    if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "o") {
+      e.preventDefault();
+      openInOtherPane();
+      return;
+    }
+    if (e.ctrlKey && e.shiftKey && e.code === "Backslash") {
+      e.preventDefault();
+      setSplitDir(state.splitDir === "v" ? "h" : "v");
+      return;
+    }
     if (e.key === "F2") {
       e.preventDefault();
       if (selectedEntries(p).length > 1) openBatchRename(p);
@@ -4809,7 +5162,7 @@
     }
     if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "c") {
       e.preventDefault();
-      startTransferToOtherPane();
+      transferToOtherPane("copy");
       return;
     }
     if (e.ctrlKey && e.key.toLowerCase() === "c") {
@@ -5064,8 +5417,8 @@
       state.tabIndex = 0;
     }
 
-    state.nav.stack = [activePath()];
-    state.nav.index = 0;
+    navOf(currentTab(), "left");
+    loadSplit();
     initDocks();
     // 外部打开请求：恢复了上次会话时新路径开新标签，否则直接用当前标签。
     firstOpen = !session;
