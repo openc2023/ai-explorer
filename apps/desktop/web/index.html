@@ -30,8 +30,8 @@
         <div class="sidebar-foot">
           <div class="theme-row">
             <div class="themes" id="themes"></div>
-            <button class="settings-btn" id="help-open" title="快捷键 (F1)">?</button>
-            <button class="settings-btn" id="settings-open" title="设置 (Ctrl+,)">⚙</button>
+            <button class="settings-btn" id="help-open" title="快捷键 (F1)" aria-label="快捷键" data-icon="keyboard"></button>
+            <button class="settings-btn" id="settings-open" title="设置 (Ctrl+,)" aria-label="设置" data-icon="settings"></button>
           </div>
           <div class="path" id="env"></div>
         </div>
@@ -101,14 +101,16 @@
     <template id="pane-tpl">
       <section class="pane">
         <div class="pane-head">
+          <div class="pane-nav">
+            <button class="btn" data-act="back" title="后退 (Alt+←)" aria-label="后退" data-icon="back"></button>
+            <button class="btn" data-act="forward" title="前进 (Alt+→)" aria-label="前进" data-icon="forward"></button>
+            <button class="btn" data-act="up" title="上一级 (Backspace)" aria-label="上一级" data-icon="up"></button>
+          </div>
           <div class="crumbs"></div>
           <div class="pane-actions">
-            <button class="btn" data-act="back" title="后退 (Alt+←)">‹</button>
-            <button class="btn" data-act="forward" title="前进 (Alt+→)">›</button>
-            <button class="btn" data-act="up" title="上一级 (Backspace)">↑</button>
-            <button class="btn" data-act="search" title="搜索 (Ctrl+F)">⌕</button>
-            <button class="btn" data-act="reload" title="刷新 (F5)">⟳</button>
-            <button class="btn" data-act="newfolder" title="新建文件夹 (F7)">＋</button>
+            <button class="btn" data-act="search" title="搜索 (Ctrl+F)" aria-label="搜索" data-icon="search"></button>
+            <button class="btn" data-act="reload" title="刷新 (F5)" aria-label="刷新" data-icon="refresh"></button>
+            <button class="btn" data-act="newfolder" title="新建文件夹 (Ctrl+Shift+N)" aria-label="新建文件夹" data-icon="folder-plus"></button>
           </div>
         </div>
         <div class="colhead"></div>

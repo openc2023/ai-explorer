@@ -55,7 +55,7 @@
   --line-soft: #171d24;
   --fg: #d7dee8;
   --fg-dim: #8b97a6;
-  --fg-faint: #5c6673;
+  --fg-faint: #7a838f;
   --accent: #4c8dff;
   --accent-soft: rgba(76, 141, 255, 0.14);
   --accent-line: rgba(76, 141, 255, 0.35);
@@ -85,7 +85,7 @@
   --line-soft: #24282e;
   --fg: #dfe3e8;
   --fg-dim: #9aa3ad;
-  --fg-faint: #6b747e;
+  --fg-faint: #808891;
   --accent: #e0a458;
   --accent-soft: rgba(224, 164, 88, 0.16);
   --accent-line: rgba(224, 164, 88, 0.38);
@@ -126,7 +126,7 @@
   --line-soft: #e7e3da;
   --fg: #26292e;
   --fg-dim: #5f6670;
-  --fg-faint: #8d949d;
+  --fg-faint: #6c7279;
   --accent: #2f6feb;
   --accent-soft: rgba(47, 111, 235, 0.1);
   --accent-line: rgba(47, 111, 235, 0.3);
@@ -167,7 +167,7 @@
   --line-soft: #3b4252;
   --fg: #e5e9f0;
   --fg-dim: #a9b3c4;
-  --fg-faint: #7b88a1;
+  --fg-faint: #9fa9bc;
   --accent: #88c0d0;
   --accent-soft: rgba(136, 192, 208, 0.16);
   --accent-line: rgba(136, 192, 208, 0.38);
@@ -250,7 +250,6 @@ body {
   height: 12px;
   border-radius: 3px;
   background: linear-gradient(135deg, var(--accent), var(--t-audio));
-  box-shadow: var(--shadow);
 }
 
 .brand-tag {
@@ -289,10 +288,20 @@ body {
 }
 
 .place-glyph {
-  width: 14px;
-  text-align: center;
+  width: 16px;
+  display: inline-grid;
+  place-items: center;
   font-size: 11px;
   color: var(--fg-faint);
+  flex: none;
+}
+
+.place:hover .place-glyph {
+  color: var(--fg-dim);
+}
+
+.place.active .place-glyph {
+  color: var(--accent);
 }
 
 .sidebar-foot {
@@ -348,7 +357,7 @@ body {
 
 .theme-name {
   margin-left: auto;
-  font: 10.5px var(--mono);
+  font: 11px var(--mono);
   color: var(--fg-faint);
 }
 
@@ -541,28 +550,61 @@ body {
 
 .sep {
   color: var(--fg-faint);
-  font-size: 10px;
+  font-size: 11px;
 }
 
-.pane-actions {
+.pane-actions,
+.pane-nav {
   display: flex;
-  gap: 4px;
+  align-items: center;
+  gap: 2px;
+  flex: none;
 }
 
+.pane-nav {
+  margin-right: 2px;
+}
+
+/* 工具栏按钮：无边框图标按钮，悬停出底色；与资源管理器 / 编辑器工具栏一致 */
 .btn {
-  border: 1px solid var(--line);
-  background: var(--panel-2);
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--fg-dim);
-  min-width: 26px;
-  height: 24px;
+  width: 28px;
+  height: 26px;
+  padding: 0;
   border-radius: var(--radius);
   cursor: default;
   font-size: 12px;
+  transition: background-color 0.12s ease-out, color 0.12s ease-out;
 }
 
 .btn:hover {
   color: var(--fg);
-  border-color: var(--accent-line);
+  background: var(--panel-3);
+}
+
+.btn:active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* 自绘线性图标 */
+.ic {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
+  display: block;
+}
+
+::selection {
+  background: var(--accent-soft);
+  color: var(--fg);
 }
 
 /* ---------- 列头与列表 ---------- */
@@ -627,10 +669,6 @@ body {
 .col-resizing .col-grip::after {
   background: var(--accent);
   width: 2px;
-}
-
-.col-grip.left {
-  left: -9px;
 }
 
 .col-grip.right {
@@ -704,7 +742,6 @@ body.col-resizing * {
   color: var(--fg);
   white-space: nowrap;
   cursor: default;
-  border-left: 2px solid transparent;
   font-family: var(--ui-font);
   font-size: var(--name-size);
 }
@@ -716,7 +753,11 @@ body.col-resizing * {
 .row.selected {
   background: var(--sel-bg);
   color: var(--sel-fg);
-  border-left-color: var(--accent);
+}
+
+/* 列表有焦点时选中更醒目；失焦（在别的栏/面板操作）时变淡，一眼看出当前活动栏 */
+.list:not(:focus-within) .row.selected {
+  background: color-mix(in srgb, var(--sel-bg) 55%, transparent);
 }
 
 .row.hidden-entry {
@@ -741,8 +782,12 @@ body.col-resizing * {
   font-variant-numeric: tabular-nums;
 }
 
-.row .type {
+.row .type,
+.row .mtime {
   text-align: left;
+}
+
+.row .type {
   font-family: var(--sans);
 }
 
@@ -807,7 +852,7 @@ body.col-resizing * {
 
 .section-label {
   padding: 10px 14px 4px;
-  font: 10.5px var(--sans);
+  font: 11px var(--sans);
   color: var(--fg-faint);
   letter-spacing: 0.02em;
 }
@@ -880,20 +925,25 @@ button:focus-visible,
 }
 
 .settings-btn {
-  margin-left: auto;
-  border: 1px solid var(--line);
+  display: inline-grid;
+  place-items: center;
+  border: 0;
   background: transparent;
-  color: var(--fg-faint);
+  color: var(--fg-dim);
   border-radius: var(--radius);
-  width: 22px;
-  height: 20px;
-  font-size: 12px;
+  width: 26px;
+  height: 24px;
+  padding: 0;
   cursor: default;
+}
+
+#help-open {
+  margin-left: auto;
 }
 
 .settings-btn:hover {
   color: var(--fg);
-  border-color: var(--accent-line);
+  background: var(--panel-3);
 }
 
 /* ---------- 多列视图（Miller Columns） ---------- */
@@ -1143,7 +1193,7 @@ button:focus-visible,
   color: var(--fg-dim);
   border-radius: 3px;
   padding: 1px 6px;
-  font: 10.5px var(--mono);
+  font: 11px var(--mono);
   cursor: default;
 }
 
@@ -1346,7 +1396,7 @@ button:focus-visible,
   border: 0;
   background: transparent;
   color: var(--fg-faint);
-  font: 10px var(--sans);
+  font: 11px var(--sans);
   cursor: pointer;
   padding: 0 2px;
 }
@@ -1357,7 +1407,7 @@ button:focus-visible,
 
 .fav-group-label {
   padding: 6px 8px 2px;
-  font: 10px var(--sans);
+  font: 11px var(--sans);
   color: var(--fg-faint);
   letter-spacing: 0.04em;
 }
@@ -1489,7 +1539,7 @@ button:focus-visible,
 
 .search-keys {
   margin-left: auto;
-  font: 10px var(--mono);
+  font: 11px var(--mono);
   color: var(--fg-faint);
   white-space: nowrap;
   overflow: hidden;
@@ -1590,7 +1640,7 @@ button:focus-visible,
 
 .search-row .search-path {
   grid-column: 2;
-  font: 10px var(--mono);
+  font: 11px var(--mono);
   color: var(--fg-faint);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1818,7 +1868,7 @@ button:focus-visible,
 }
 
 .palette-keys {
-  font: 10px var(--mono);
+  font: 11px var(--mono);
   color: var(--fg-faint);
 }
 
@@ -1846,7 +1896,7 @@ button:focus-visible,
 }
 
 .palette-tag {
-  font: 10px var(--mono);
+  font: 11px var(--mono);
   color: var(--fg-faint);
   text-align: center;
   border: 1px solid var(--line);
@@ -2159,7 +2209,7 @@ button:focus-visible,
 
 .drive-free {
   margin-left: auto;
-  font: 10.5px var(--mono);
+  font: 11px var(--mono);
   color: var(--fg-faint);
 }
 
@@ -2186,14 +2236,9 @@ button:focus-visible,
 
 .row .mtime.age-hour {
   color: var(--accent);
-  font-weight: 600;
 }
 
 .row .mtime.age-day {
-  color: var(--t-config);
-}
-
-.row .mtime.age-week {
   color: var(--fg);
 }
 
@@ -2227,29 +2272,39 @@ button:focus-visible,
 
 .tag-row {
   display: flex;
-  gap: 6px;
-  padding: 4px 8px 6px;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 2px 4px 6px;
 }
 
 .tag-chip {
-  width: 22px;
-  height: 18px;
-  border-radius: 4px;
-  border: 1px solid var(--tag);
-  background: color-mix(in srgb, var(--tag) 22%, transparent);
-  color: var(--fg);
-  font: 10px var(--mono);
-  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  min-width: 22px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--fg-dim);
+  font: 11px var(--mono);
   cursor: default;
 }
 
-.tag-chip.empty {
+.tag-chip-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--tag);
+}
+
+.tag-chip.empty .tag-chip-dot {
   background: transparent;
-  opacity: 0.55;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--tag) 60%, transparent);
 }
 
 .tag-chip:hover {
-  background: var(--tag);
-  color: var(--on-accent);
-  opacity: 1;
+  background: var(--panel-3);
+  color: var(--fg);
 }

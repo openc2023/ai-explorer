@@ -833,7 +833,15 @@
       const b = document.createElement("button");
       b.className = `tag-chip tag-${c}` + (counts.get(c) ? "" : " empty");
       b.title = `${label}色标签：${counts.get(c) || 0} 项（点击列出）`;
-      b.textContent = counts.get(c) ? String(counts.get(c)) : "";
+      b.setAttribute("aria-label", b.title);
+      const dot = document.createElement("i");
+      dot.className = "tag-chip-dot";
+      b.appendChild(dot);
+      if (counts.get(c)) {
+        const n = document.createElement("span");
+        n.textContent = String(counts.get(c));
+        b.appendChild(n);
+      }
       b.addEventListener("click", () => showTagged(c, label));
       row.appendChild(b);
     }
@@ -851,13 +859,64 @@
     setSearchStatus(`${label}色标签 · ${items.length} 项${items.length ? "" : "（右键文件 → 颜色标签）"}`);
   }
 
+  // ---------------- 图标（自绘 SVG，24 网格、1.6 描边、跟随文字颜色） ----------------
+
+  const ICONS = {
+    back: "M15 5l-7 7 7 7",
+    forward: "M9 5l7 7-7 7",
+    up: "M12 19V6M6 11l6-6 6 6",
+    search: "M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM15.5 15.5L20 20",
+    refresh: "M19 12a7 7 0 1 1-2.05-4.95M19 4v4h-4",
+    "folder-plus": "M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2h8.5A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5zM12 11v5M9.5 13.5h5",
+    split: "M4 5h16v14H4zM12 5v14",
+    single: "M4 5h16v14H4z",
+    home: "M4 11l8-6.5 8 6.5M6 9.5V19h4.5v-5h3v5H18V9.5",
+    folder: "M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2h8.5A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z",
+    download: "M12 4v11M7 10.5l5 5 5-5M5 19.5h14",
+    desktop: "M4 5h16v11H4zM9 20h6M12 16v4",
+    document: "M7 3.5h7l4 4V20.5H7zM14 3.5V8h4M9.5 12h5M9.5 15.5h5",
+    image: "M4 5h16v14H4zM4 16l5-5 4 4 2.5-2.5L20 17M15.5 9.5h.01",
+    drive: "M4 7h16v10H4zM4 13h16M16.5 15.2h.01M13.5 15.2h.01",
+    network: "M5 6h14v8H5zM12 14v3M7 20h10M12 17v3",
+    star: "M12 4.5l2.3 4.7 5.2.8-3.75 3.65.9 5.15L12 16.4l-4.65 2.4.9-5.15L4.5 10l5.2-.8z",
+    clock: "M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM12 8v4.5l3 2",
+    settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4",
+    keyboard: "M3.5 7h17v10h-17zM7 10.5h.01M10 10.5h.01M13 10.5h.01M16 10.5h.01M8 14h8",
+    terminal: "M4 5h16v14H4zM7.5 9.5l3 2.5-3 2.5M12.5 15h4",
+    close: "M6 6l12 12M18 6L6 18",
+  };
+
+  function svgIcon(name, size = 16) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("width", String(size));
+    svg.setAttribute("height", String(size));
+    svg.setAttribute("aria-hidden", "true");
+    svg.classList.add("ic");
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", ICONS[name] || ICONS.folder);
+    svg.appendChild(path);
+    return svg;
+  }
+
+  /** 把容器里所有 [data-icon] 按钮填上图标（模板克隆后调用一次）。 */
+  function fillIcons(rootEl) {
+    for (const el of rootEl.querySelectorAll("[data-icon]")) {
+      if (el.querySelector("svg.ic")) continue;
+      el.textContent = "";
+      el.appendChild(svgIcon(el.dataset.icon, 15));
+    }
+  }
+
   function placeElement(label, path, glyphText, active, title) {
     const el = document.createElement("div");
     el.className = "place" + (active ? " active" : "");
     el.title = title || path;
     const glyph = document.createElement("span");
     glyph.className = "place-glyph";
-    glyph.textContent = glyphText;
+    if (ICONS[glyphText]) glyph.appendChild(svgIcon(glyphText, 15));
+    else glyph.textContent = glyphText;
     const name = document.createElement("span");
     name.className = "place-name";
     name.textContent = label;
@@ -869,8 +928,9 @@
     if (!box) return;
     box.innerHTML = "";
     for (const place of places) {
+      const known = { 桌面: "desktop", 下载: "download", 文档: "document", 图片: "image" };
       const glyph =
-        place.kind === "drive" ? "▤" : place.kind === "network" ? "⇄" : place.kind === "home" ? "⌂" : "▸";
+        place.kind === "drive" ? "drive" : place.kind === "network" ? "network" : place.kind === "home" ? "home" : known[place.name] || "folder";
       const el = placeElement(place.name, place.path, glyph, place.path === cur);
       el.addEventListener("click", () => navigate(place.path));
       if (place.total) {
@@ -928,7 +988,7 @@
         box.appendChild(label);
       }
       for (const fav of groups.get(group)) {
-        const el = placeElement(fav.name || fav.path, fav.path, "★", fav.path === cur);
+        const el = placeElement(fav.name || fav.path, fav.path, "star", fav.path === cur);
         el.addEventListener("click", () => navigate(fav.path));
         const remove = document.createElement("button");
         remove.className = "place-remove";
@@ -958,7 +1018,7 @@
     }
     for (const path of items) {
       const label = path.replace(/\\$/, "").split("\\").pop() || path;
-      const el = placeElement(label, path, "↺", path === cur, path);
+      const el = placeElement(label, path, "clock", path === cur, path);
       el.addEventListener("click", () => navigate(path));
       box.appendChild(el);
     }
@@ -1085,6 +1145,7 @@
     }
 
     attachPathEditor(root.querySelector(".pane-head"), p);
+    fillIcons(root);
 
     const colhead = root.querySelector(".colhead");
     p.root = root;
@@ -1263,8 +1324,9 @@
   function makeViewButton() {
     const b = document.createElement("button");
     b.className = "btn";
-    b.textContent = state.view === "miller" ? "≣" : "▥";
+    b.appendChild(svgIcon(state.view === "miller" ? "single" : "split", 15));
     b.title = state.view === "miller" ? "切换到列表视图 (Ctrl+M)" : "切换到多列视图 (Ctrl+M)";
+    b.setAttribute("aria-label", b.title);
     b.addEventListener("click", (e) => {
       e.stopPropagation();
       toggleView();
@@ -1319,11 +1381,12 @@
 
     const actions = document.createElement("div");
     actions.className = "pane-actions";
-    const mk = (label, title, fn) => {
+    const mk = (icon, title, fn) => {
       const b = document.createElement("button");
       b.className = "btn";
-      b.textContent = label;
+      b.appendChild(svgIcon(icon, 15));
       b.title = title;
+      b.setAttribute("aria-label", title);
       b.addEventListener("click", (e) => {
         e.stopPropagation();
         fn();
@@ -1331,12 +1394,12 @@
       return b;
     };
     actions.append(
-      mk("‹", "后退 (Alt+←)", () => goBack()),
-      mk("›", "前进 (Alt+→)", () => goForward()),
-      mk("↑", "上一级 (Backspace)", () => navigate(parentOf(path))),
-      mk("⌕", "搜索 (Ctrl+F)", () => openSearch(path)),
-      mk("⟳", "刷新 (F5)", () => reloadPane(p)),
-      mk("＋", "新建文件夹 (F7)", () => newFolder(p)),
+      mk("back", "后退 (Alt+←)", () => goBack()),
+      mk("forward", "前进 (Alt+→)", () => goForward()),
+      mk("up", "上一级 (Backspace)", () => navigate(parentOf(path))),
+      mk("search", "搜索 (Ctrl+F)", () => openSearch(path)),
+      mk("refresh", "刷新 (F5)", () => reloadPane(p)),
+      mk("folder-plus", "新建文件夹 (Ctrl+Shift+N)", () => newFolder(p)),
       makeViewButton()
     );
     head.appendChild(actions);
@@ -1629,8 +1692,8 @@
   // ---------------- 列：顺序、宽度、显示（全局，存 localStorage） ----------------
 
   const COLUMN_DEFS = {
-    name: { label: "名称", sort: "name", align: "left" },
-    mtime: { label: "修改时间", sort: "mtime", align: "right", w: 150, min: 96 },
+    name: { label: "名称", sort: "name", align: "left", w: 340, min: 140 },
+    mtime: { label: "修改时间", sort: "mtime", align: "left", w: 140, min: 96 },
     type: { label: "类型", sort: "ext", align: "left", w: 96, min: 48 },
     size: { label: "大小", sort: "size", align: "right", w: 90, min: 56 },
   };
@@ -1671,8 +1734,10 @@
   }
 
   function applyCols() {
+    // 各列从左紧挨着排（与资源管理器一致），名称列空间不足时可收缩到最小宽度，最右留白。
     const tpl = ["var(--icon-col)"]
-      .concat(visibleCols().map((k) => (k === "name" ? "minmax(140px, 1fr)" : `${colWidth(k)}px`)))
+      .concat(visibleCols().map((k) => (k === "name" ? `minmax(${COLUMN_DEFS.name.min}px, ${colWidth(k)}px)` : `${colWidth(k)}px`)))
+      .concat(["minmax(0, 1fr)"])
       .join(" ");
     document.documentElement.style.setProperty("--cols", tpl);
   }
@@ -1760,7 +1825,6 @@
       const age = Date.now() - (entry.mtimeMs || 0);
       if (entry.mtimeMs && age < 3600e3) el.classList.add("age-hour");
       else if (entry.mtimeMs && age < 86400e3) el.classList.add("age-day");
-      else if (entry.mtimeMs && age < 7 * 86400e3) el.classList.add("age-week");
     } else if (k === "size") {
       el.textContent = entry.kind === "dir" ? "" : fmtSize(entry.size);
       if (entry.kind === "dir" && p && p.path && dirSizesEnabled() && isDesktop) {
@@ -1788,8 +1852,7 @@
     head.innerHTML = "";
     head.appendChild(document.createElement("span"));
     const vis = visibleCols();
-    const nameAt = vis.indexOf("name");
-    vis.forEach((k, i) => {
+    vis.forEach((k) => {
       const d = COLUMN_DEFS[k];
       const cell = document.createElement("div");
       cell.className = `colcell align-${d.align}`;
@@ -1800,12 +1863,12 @@
       btn.textContent = d.label;
       btn.title = "点击排序 · 拖动调整顺序 · 右键显示/隐藏列";
       cell.appendChild(btn);
-      if (k !== "name") {
-        // 分隔条放在靠近“名称”的一侧：拖向名称方向变宽（名称列自动让位）。
+      {
+        // 每列右边缘一个分隔条：向右拖变宽（与资源管理器相同）。
         const grip = document.createElement("span");
-        grip.className = "col-grip " + (i > nameAt ? "left" : "right");
+        grip.className = "col-grip right";
         grip.title = "拖动调整列宽 · 双击恢复默认";
-        grip.addEventListener("pointerdown", (e) => startColResize(e, k, i > nameAt ? -1 : 1));
+        grip.addEventListener("pointerdown", (e) => startColResize(e, k, 1));
         grip.addEventListener("dblclick", (e) => {
           e.stopPropagation();
           delete cols.w[k];
@@ -1829,7 +1892,7 @@
     grip.setPointerCapture(e.pointerId);
     document.body.classList.add("col-resizing");
     const move = (ev) => {
-      cols.w[k] = Math.max(COLUMN_DEFS[k].min || 40, Math.min(600, Math.round(w0 + dir * (ev.clientX - x0))));
+      cols.w[k] = Math.max(COLUMN_DEFS[k].min || 40, Math.min(1200, Math.round(w0 + dir * (ev.clientX - x0))));
       applyCols();
     };
     const up = () => {
@@ -3566,7 +3629,7 @@
       return;
     }
     showContextMenu(x, y, [
-      single && { label: "打开", action: () => openEntry(p, single) },
+      single && { label: "打开", hint: "Enter", action: () => openEntry(p, single) },
       archiveFile && { label: "浏览压缩包内容", action: () => navigate(archiveFile + "!") },
       archiveFile && {
         label: `解压到“${single.name.replace(/(\.tar)?\.[^.]+$/i, "")}”文件夹`,
@@ -3581,25 +3644,27 @@
       { separator: true },
       {
         label: entries.length > 1 ? `复制 (${entries.length} 项)` : "复制",
+        hint: "Ctrl+C",
         action: () => copySelected(p),
       },
       {
         label: entries.length > 1 ? `剪切 (${entries.length} 项)` : "剪切",
+        hint: "Ctrl+X",
         action: () => cutSelected(p),
       },
-      { label: "粘贴到此处", action: () => pasteInto(p) },
+      { label: "粘贴到此处", hint: "Ctrl+V", action: () => pasteInto(p) },
       dirPath && {
         label: "粘贴到此文件夹",
         action: () => pasteIntoFolder(dirPath),
       },
       { separator: true },
-      single && { label: "重命名", action: () => renameSelected(p) },
+      single && { label: "重命名", hint: "F2", action: () => renameSelected(p) },
       entries.length > 1 && {
         label: `批量重命名 (${entries.length} 项)`,
         action: () => openBatchRename(p),
       },
-      { label: "删除（回收站）", danger: true, action: () => deleteSelected(p, false) },
-      { label: "永久删除", danger: true, action: () => deleteSelected(p, true) },
+      { label: "删除（回收站）", hint: "Delete", danger: true, action: () => deleteSelected(p, false) },
+      { label: "永久删除", hint: "Shift+Del", danger: true, action: () => deleteSelected(p, true) },
       { separator: true },
       dirPath && {
         label: isFavorite(dirPath) ? "取消收藏" : "收藏此文件夹",
@@ -4850,6 +4915,7 @@
     document.addEventListener("keydown", onKey);
     const closeBtn = $("#preview-close");
     if (closeBtn) closeBtn.addEventListener("click", closePreview);
+    fillIcons(document.querySelector(".sidebar-foot"));
     const settingsBtn = $("#settings-open");
     if (settingsBtn) settingsBtn.addEventListener("click", openSettings);
     const helpBtn = $("#help-open");
