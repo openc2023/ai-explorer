@@ -2925,6 +2925,20 @@ fn main() {
     if let Some(root) = portable_root() {
         std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", root.join("webview"));
     }
+    // 卸载清理：`AIExplorer.exe --cleanup` 撤销本程序写过的全部系统设置
+    // （开机启动项、文件夹打开方式），之后直接删除程序文件夹即完成卸载。
+    if std::env::args().any(|a| a == "--cleanup") {
+        let mut failed = 0;
+        if let Ok(exe) = std::env::current_exe() {
+            if shell::autostart::registered().is_some() {
+                failed += shell::autostart::set(false, &exe).is_err() as i32;
+            }
+            if shell::folder_handler::mode() != "off" {
+                failed += shell::folder_handler::set_mode("off", &exe).is_err() as i32;
+            }
+        }
+        std::process::exit(failed);
+    }
     // 全盘索引提权子进程：`--mft-dump <盘符…> <输出目录>`，导出完即退出。
     if let Some(code) = mft_dump_main() {
         std::process::exit(code);

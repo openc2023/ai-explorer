@@ -14,6 +14,27 @@
 
 任何"已支持"的说法，都必须先在 [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md) 里有对应条目并实测过。
 
+## 下载与卸载
+
+- 便携版在 GitHub Release 页面：解压后双击 `AIExplorer.exe`，数据全在程序旁的 `data\`。
+- **会改动系统的功能**（默认全部关闭，只在「设置 → 系统集成」里由用户打开，只写当前用户注册表）：
+  开机启动（`HKCU\...\CurrentVersion\Run`）、文件夹打开方式（`HKCU\Software\Classes\Directory|Drive\shell\AIExplorer`）；
+  全盘秒搜建立/同步索引时弹一次 UAC，由临时子进程读取 NTFS 文件表后退出，不安装服务。
+- **卸载**：运行 `AIExplorer.exe --cleanup` 撤销以上全部系统设置，然后删除程序文件夹。
+
+## 代码签名策略
+
+Windows 发布版计划使用 SignPath Foundation 的开源项目免费签名（申请流程见 [`docs/SIGNING.md`](docs/SIGNING.md)）。
+**获批前发布的版本未签名**；获批后的发布版签名并在下载页注明：
+
+> Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org)
+
+- 提交者与审阅者（Committers and reviewers）：[仓库成员](../../graphs/contributors)
+- 批准人（Approvers）：<你的 GitHub 用户名>
+- 只签名本仓库源码经 GitHub Actions 自动构建出的产物，每次发布由批准人人工批准。
+
+隐私：除非用户明确要求（例如打开网络路径、调用用户自行安装的插件），本程序不会向任何网络系统传输信息。
+
 ## 三条铁律
 
 1. **关掉 AI、拔掉网线，它仍然是完整好用的文件管理器。** 普通文件操作（浏览、复制、移动、删除、重命名、预览）不得依赖任何模型或云端服务。

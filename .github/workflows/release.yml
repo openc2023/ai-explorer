@@ -1,0 +1,82 @@
+# 构建 → 测试 → （可选）SignPath 免费签名 → 便携版打包 → 发布
+#
+# - 全程在 GitHub 托管的 windows-latest 上运行：SignPath Foundation 要求签名产物必须来自
+#   GitHub 托管构建机上的自动化构建，且未签名产物先作为工作流 artifact 上传。
+# - 仓库变量 SIGNPATH_ORGANIZATION_ID 未设置时跳过签名，产出未签名包（SignPath 要求项目
+#   先以同样形式公开发布过，第一版就用这个）。配置方法见 docs/SIGNING.md。
+# - 推送 v* 标签时自动创建 GitHub Release；手动运行（workflow_dispatch）只产出 artifact。
+
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # 创建 Release
+  actions: read     # SignPath 读取工作流 artifact
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 测试
+        run: cargo test --workspace
+
+      - name: 构建 release
+        run: cargo build --release -p ai-explorer-desktop
+
+      - name: 上传未签名产物
+        id: upload-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-exe
+          path: target/release/ai-explorer-desktop.exe
+          if-no-files-found: error
+
+      - name: SignPath 签名
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          # 开源计划每次发版需人工批准：给审批留足时间
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed
+
+      - name: 打包便携版
+        shell: pwsh
+        run: |
+          if (Test-Path signed/ai-explorer-desktop.exe) {
+            ./scripts/package-portable.ps1 -SkipBuild -ExePath signed/ai-explorer-desktop.exe -Signed
+          } else {
+            ./scripts/package-portable.ps1 -SkipBuild -ExePath target/release/ai-explorer-desktop.exe
+          }
+
+      - name: 上传便携版
+        uses: actions/upload-artifact@v4
+        with:
+          name: AIExplorer-portable
+          path: |
+            dist/*.zip
+            dist/*.sha256.txt
+
+      - name: 发布 Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.zip
+            dist/*.sha256.txt
+          generate_release_notes: true
