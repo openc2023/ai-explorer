@@ -522,7 +522,7 @@
     try {
       const data = {
         tabIndex: state.tabIndex,
-        tabs: state.tabs.map((t) => ({ left: t.left, right: t.right, active: t.active, sync: Boolean(t.sync) })),
+        tabs: state.tabs.map((t) => ({ left: t.left, right: t.right, active: t.active, sync: Boolean(t.sync), views: t.views || null })),
         view: state.view,
         showHidden: state.showHidden,
       };
@@ -547,6 +547,7 @@
           right: typeof t.right === "string" && t.right ? t.right : null,
           active: t.active === "right" && t.right ? "right" : "left",
           sync: Boolean(t.sync),
+          views: t.views && typeof t.views === "object" ? { left: t.views.left === "grid" ? "grid" : "list", right: t.views.right === "grid" ? "grid" : "list" } : undefined,
         }));
       if (!tabs.length) return null;
       const index = Math.min(Math.max(0, Number(data.tabIndex) || 0), tabs.length - 1);
@@ -887,6 +888,7 @@
     close: "M6 6l12 12M18 6L6 18",
     link: "M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1",
     swap: "M7 7h12l-3-3M17 17H5l3 3",
+    grid: "M4.5 4.5h6v6h-6zM13.5 4.5h6v6h-6zM4.5 13.5h6v6h-6zM13.5 13.5h6v6h-6z",
   };
 
   function svgIcon(name, size = 16) {
@@ -1209,7 +1211,20 @@
     const spacer = root.querySelector(".spacer");
     const foot = root.querySelector(".pane-foot");
 
-    const els = { listEl: list, rowsEl: rows, spacerEl: spacer };
+    const els = { listEl: list, rowsEl: rows, spacerEl: spacer, side };
+    root.classList.toggle("grid-mode", viewModeOf(side) === "grid");
+    {
+      const gb = document.createElement("button");
+      gb.className = "btn" + (viewModeOf(side) === "grid" ? " on" : "");
+      gb.title = viewModeOf(side) === "grid" ? "切换到列表 (Ctrl+Shift+G)" : "切换到缩略图网格 (Ctrl+Shift+G)";
+      gb.setAttribute("aria-label", gb.title);
+      gb.appendChild(svgIcon("grid", 15));
+      gb.addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleGridView(side);
+      });
+      root.querySelector(".pane-actions").appendChild(gb);
+    }
     p.el = root;
     p.listEl = list;
     p.rowsEl = rows;
@@ -1560,9 +1575,40 @@
   }
 
   /** 把某个目录的数据渲染进指定的一组元素（列表视图 / 多列视图的某一列共用）。 */
+  function renderGridIn(p, els) {
+    const { listEl, rowsEl, spacerEl } = els;
+    const total = p.entries.length;
+    const cols = Math.max(1, Math.floor(((listEl.clientWidth || 600) - 12) / TILE_W));
+    p.gridCols = cols;
+    rowsEl.classList.add("grid");
+    rowsEl.style.setProperty("--gcols", String(cols));
+    const lines = Math.ceil(total / cols);
+    spacerEl.style.height = `${lines * TILE_H + 12}px`;
+    if (total === 0) {
+      rowsEl.style.transform = "translateY(0)";
+      rowsEl.innerHTML = p.pumping ? '<div class="empty"><b>读取中…</b></div>' : '<div class="empty"><b>空文件夹</b></div>';
+      return;
+    }
+    const viewH = listEl.clientHeight || 400;
+    const firstLine = Math.max(0, Math.floor(listEl.scrollTop / TILE_H) - 1);
+    const lastLine = Math.min(lines, firstLine + Math.ceil(viewH / TILE_H) + 3);
+    const start = firstLine * cols;
+    const end = Math.min(total, lastLine * cols);
+    rowsEl.style.transform = `translateY(${firstLine * TILE_H}px)`;
+    rowsEl.innerHTML = "";
+    const frag = document.createDocumentFragment();
+    for (let i = start; i < end; i += 1) frag.appendChild(makeRow(p, p.entries[i], i, true));
+    rowsEl.appendChild(frag);
+    pruneThumbRequests(p, start, end);
+    updateDropZones(p, start, end);
+    maybeLoadMore(p, end, total);
+  }
+
   function renderRowsIn(p, els) {
     const { listEl, rowsEl, spacerEl } = els;
     if (!listEl) return;
+    if (els.side && viewModeOf(els.side) === "grid" && state.view !== "miller") return renderGridIn(p, els);
+    rowsEl.classList.remove("grid");
     const total = p.entries.length;
     spacerEl.style.height = `${total * ROW_H}px`;
 
@@ -1652,7 +1698,8 @@
       }
     }
     for (const [key, request] of thumbRequests) {
-      if (!union.has(key)) {
+      // 网格缩略图的键带尺寸后缀（路径|128），按路径部分判断是否仍可见
+      if (!union.has(key.split("|")[0])) {
         if (request.promise) apiThumbnailCancel(request.token).catch(() => {});
         thumbRequests.delete(key);
       }
@@ -1696,8 +1743,8 @@
     }, 120);
   }
 
-  async function loadRowThumbnail(img, path, fallback) {
-    const key = path.toLowerCase();
+  async function loadRowThumbnail(img, path, fallback, size = 40) {
+    const key = size === 40 ? path.toLowerCase() : `${path.toLowerCase()}|${size}`;
     const cached = thumbCache.get(key);
     if (cached) {
       img.src = cached;
@@ -1706,7 +1753,7 @@
     let request = thumbRequests.get(key);
     if (!request) {
       request = { token: ++thumbTokenSeq, promise: null };
-      request.promise = apiThumbnail(path, 40, request.token).catch(() => null);
+      request.promise = apiThumbnail(path, size, request.token).catch(() => null);
       thumbRequests.set(key, request);
     }
     const current = request;
@@ -2053,7 +2100,7 @@
     ]));
   }
 
-  function makeRow(p, entry, index) {
+  function makeRow(p, entry, index, tile = false) {
     const row = document.createElement("div");
     const selected = p.selection && p.selection.size
       ? p.selection.has(index)
@@ -2067,7 +2114,35 @@
 
     const ext = (entry.name.split(".").pop() || "").toLowerCase();
     let ico;
-    if (entry.kind === "file" && THUMB_EXTS.has(ext)) {
+    if (tile) {
+      // 网格磁贴：大缩略图（图片/视频/PDF 走系统缩略图）或放大的类型徽标 + 两行文件名
+      row.classList.add("tile");
+      const box = document.createElement("div");
+      box.className = "tile-thumb";
+      const full = joinPath(p.path, entry.name);
+      if (entry.kind === "file" && THUMB_EXTS.has(ext) && !inArchive(p.path)) {
+        const img = document.createElement("img");
+        img.alt = "";
+        img.draggable = false;
+        const cached = thumbCache.get(`${full.toLowerCase()}|128`);
+        if (cached) img.src = cached;
+        else
+          loadRowThumbnail(img, full, () => {
+            box.classList.add("is-icon");
+            return makeIcon(entry);
+          }, 128);
+        box.appendChild(img);
+      } else {
+        box.appendChild(makeIcon(entry));
+        box.classList.add("is-icon");
+      }
+      const name = cellFor("name", entry, p);
+      name.classList.add("tile-name");
+      const meta = document.createElement("span");
+      meta.className = "tile-meta";
+      meta.textContent = entry.kind === "dir" ? "文件夹" : fmtSize(entry.size);
+      row.append(box, name, meta);
+    } else if (entry.kind === "file" && THUMB_EXTS.has(ext)) {
       const img = document.createElement("img");
       img.className = "row-thumb";
       img.alt = "";
@@ -2081,9 +2156,11 @@
       ico = makeIcon(entry);
     }
 
-    // 多列视图固定“名称 + 大小”布局；列表视图按用户的列顺序与显示设置。
-    const order = state.view === "miller" ? ["name", "mtime", "size"] : visibleCols();
-    row.append(ico, ...order.map((k) => cellFor(k, entry, p)));
+    if (!tile) {
+      // 多列视图固定“名称 + 大小”布局；列表视图按用户的列顺序与显示设置。
+      const order = state.view === "miller" ? ["name", "mtime", "size"] : visibleCols();
+      row.append(ico, ...order.map((k) => cellFor(k, entry, p)));
+    }
 
     if (isDesktop) {
       // 交给原生 OLE 拖拽：WebView 自己的 HTML5 拖拽会与 Explorer 不兼容。
@@ -2329,10 +2406,12 @@
   function ensureVisible(p) {
     const list = p.primaryListEl;
     if (!list || p.selected < 0) return;
-    const top = p.selected * ROW_H;
+    const grid = list.querySelector(".rows.grid") && p.gridCols;
+    const h = grid ? TILE_H : ROW_H;
+    const top = grid ? Math.floor(p.selected / p.gridCols) * TILE_H : p.selected * ROW_H;
     if (top < list.scrollTop) list.scrollTop = top;
-    else if (top + ROW_H > list.scrollTop + list.clientHeight) {
-      list.scrollTop = top + ROW_H - list.clientHeight;
+    else if (top + h > list.scrollTop + list.clientHeight) {
+      list.scrollTop = top + h - list.clientHeight;
     }
   }
 
@@ -2391,6 +2470,26 @@
         flash(`打开失败：${err && err.message ? err.message : err}`);
       });
     }
+  }
+
+  // ---------------- 每栏视图：列表 / 缩略图网格 ----------------
+  const TILE_W = 124;
+  const TILE_H = 138;
+
+  function viewModeOf(side) {
+    const t = currentTab();
+    return (t.views && t.views[side]) || "list";
+  }
+
+  function toggleGridView(side = activeSide()) {
+    if (state.view === "miller") {
+      flash("多列视图下没有缩略图网格，先按 Ctrl+M 切回列表");
+      return;
+    }
+    const t = currentTab();
+    t.views = t.views || {};
+    t.views[side] = viewModeOf(side) === "grid" ? "list" : "grid";
+    renderAll();
   }
 
   function activeSide() {
@@ -4088,6 +4187,7 @@
       ["Ctrl+Shift+O", "在另一栏打开（选中的文件夹或当前文件夹）"],
       ["Ctrl+Shift+\\", "双栏上下 / 左右排列"],
       ["Ctrl+Shift+T", "重新打开刚关闭的标签页"],
+      ["Ctrl+Shift+G", "当前栏在列表与缩略图网格之间切换"],
       ["直接打字", "快速过滤当前文件夹（Esc 清除）"],
       ["Ctrl+`", "在当前文件夹打开终端"],
       ["Ctrl+Alt+E", "全局唤出窗口（任意程序中）"],
@@ -4636,6 +4736,7 @@
       cmd("同步导航两栏（开 / 关）", "", () => toggleSync()),
       cmd("双栏改为上下 / 左右排列", "Ctrl+Shift+\\", () => setSplitDir(state.splitDir === "v" ? "h" : "v")),
       cmd("重新打开刚关闭的标签页", "Ctrl+Shift+T", () => reopenClosedTab()),
+      cmd("列表 / 缩略图网格（当前栏）", "Ctrl+Shift+G", () => toggleGridView()),
       cmd("切换视图（列表 / 多列）", "Ctrl+M", () => toggleView()),
       cmd("显示 / 隐藏隐藏文件", "Ctrl+H", () => toggleHidden()),
       cmd("刷新", "F5", () => reloadPane(p)),
@@ -4910,6 +5011,13 @@
       new MutationObserver(updateDock).observe(el, { attributes: true, attributeFilter: ["class"] });
     }
     window.addEventListener("resize", updateDock);
+    let gridResize = null;
+    window.addEventListener("resize", () => {
+      clearTimeout(gridResize);
+      gridResize = setTimeout(() => {
+        for (const pane of panes.values()) if (pane.viewEls) renderRows(pane);
+      }, 120);
+    });
     updateDock();
   }
 
@@ -5040,6 +5148,11 @@
       if (pick) applyTheme(pick.id);
       return;
     }
+    if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "g") {
+      e.preventDefault();
+      toggleGridView();
+      return;
+    }
     if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "t") {
       e.preventDefault();
       reopenClosedTab();
@@ -5094,6 +5207,15 @@
       e.preventDefault();
       goForward();
       return;
+    }
+    if (viewModeOf(activeSide()) === "grid" && state.view !== "miller" && !e.altKey && !e.ctrlKey) {
+      const cols = p.gridCols || 1;
+      const step = { ArrowDown: cols, ArrowUp: -cols, ArrowRight: 1, ArrowLeft: -1 }[e.key];
+      if (step) {
+        e.preventDefault();
+        moveSelection(step, e.shiftKey);
+        return;
+      }
     }
     if (e.key === "ArrowDown") {
       e.preventDefault();

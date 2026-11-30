@@ -33,6 +33,12 @@
 
 | [zip-rs/zip2](https://github.com/zip-rs/zip2)（`zip` crate 9.9） | MIT | zip 读取 | **直接依赖**（`crates/archive`），只开 `deflate-flate2` + flate2 `rust_backend`；7z/rar/tar 等交给 Windows 自带 `tar.exe`（libarchive，系统组件，不分发） |
 
+| [efww/grids](https://github.com/efww/grids) | 68cf176 | MIT | 多栏体验：分隔条、活动栏描边、无路可退按钮变淡、比较两栏、加载细进度条、文件夹失踪退上级 | **只借交互**，自行实现 |
+| [gelenmedya/rustyfiles](https://github.com/gelenmedya/rustyfiles) | eaa4faf | MIT | 双栏键位（Shift+F5/F6 跨栏复制/移动、Ctrl+Shift+T 重开标签）、网格视图 | **只借交互**，自行实现 |
+| [navigato-rs/fileman](https://github.com/navigato-rs/fileman) | ef968ff | MIT | 每栏独立导航与历史 | 参考 |
+| [doublecmd/doublecmd](https://github.com/doublecmd/doublecmd) | — | **GPL-2.0** | 经典双栏操作逻辑 | **只读文档与行为**，不看不用源码 |
+| [Waydir/Waydir](https://github.com/Waydir/Waydir) | — | MIT（已归档） | 双栏各自标签 | 仅参考设计 |
+
 **刻意不引入**：Keel/fx 的 anyhow、winit 依赖；MTT 的常驻服务；任何项目的整套依赖树。
 新增依赖只有 `usn-journal-rs`（其依赖 bitflags/log/lru/thiserror 均很小）。
 `cc` 原本就在依赖树中，只用于编译 30 行的 `native/guard.cpp`。
