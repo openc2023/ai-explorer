@@ -20,6 +20,8 @@ pub struct Options {
     pub max_results: usize,
     /// 相对根目录的最大深度（根为 0）。
     pub max_depth: usize,
+    /// 按文件内容搜索（忽略大小写的子串），而不是按文件名。
+    pub content: bool,
 }
 
 impl Options {
@@ -29,6 +31,7 @@ impl Options {
             include_hidden: false,
             max_results: 2_000,
             max_depth: 32,
+            content: false,
         }
     }
 }
@@ -67,6 +70,7 @@ pub fn search(
     }
 
     let mut stats = Stats::default();
+    let content_query = options.content.then(|| query.to_lowercase());
     let max_results = options.max_results.max(1);
     let max_depth = options.max_depth.max(1);
     let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
@@ -107,7 +111,15 @@ pub fn search(
             }
 
             let is_dir = meta.is_dir();
-            if matches_name(&name, query) {
+            // 内容搜索时跳过版本库与构建产物目录（体积大、几乎不会是要找的东西）
+            if is_dir && content_query.is_some() && SKIP_DIRS.iter().any(|d| name.eq_ignore_ascii_case(d)) {
+                continue;
+            }
+            let hit = match &content_query {
+                Some(q) => !is_dir && content_matches(&entry.path(), meta.len(), q, cancel),
+                None => matches_name(&name, query),
+            };
+            if hit {
                 on_hit(Hit {
                     path: entry.path(),
                     name: name.clone(),
@@ -129,6 +141,56 @@ pub fn search(
     }
 
     Ok(stats)
+}
+
+// ---------------- 内容搜索 ----------------
+//
+// 移植自 Waydir `rust/waydir_core/src/search.rs` 的 ContentMatcher
+// （https://github.com/Waydir/Waydir ，提交 d9c6d3f，MIT，Copyright (c) 2026 Mikołaj Badyl；见 NOTICE）。
+// 改动：原实现整文件读入内存，这里改为分块流式扫描（固定内存），并支持取消；上限与二进制判定沿用原值。
+
+/// 超过此大小的文件不做内容搜索（与 Waydir 相同）。
+pub const MAX_CONTENT_BYTES: u64 = 16 * 1024 * 1024;
+/// 前多少字节内出现 NUL 即视为二进制（与 Waydir 相同）。
+const BINARY_SCAN_BYTES: usize = 8192;
+const CHUNK: usize = 256 * 1024;
+const SKIP_DIRS: [&str; 6] = [".git", "node_modules", "target", ".svn", "$recycle.bin", "System Volume Information"];
+
+/// 文件内容是否包含 `query_lower`（已小写）。二进制、过大、读不了的文件返回 false。
+pub fn content_matches(path: &Path, len: u64, query_lower: &str, cancel: &Cancel) -> bool {
+    use std::io::Read;
+    if len > MAX_CONTENT_BYTES || query_lower.is_empty() {
+        return false;
+    }
+    let Ok(mut f) = fs::File::open(path) else { return false };
+    let mut buf = vec![0u8; CHUNK];
+    // 保留上一块末尾若干字节，避免关键词跨块被切开（多留 4 字节以容纳被切开的 UTF-8 字符）
+    let keep = query_lower.len() + 4;
+    let mut carry: Vec<u8> = Vec::new();
+    let mut first = true;
+    loop {
+        if cancel.is_cancelled() {
+            return false;
+        }
+        let n = match f.read(&mut buf) {
+            Ok(0) => return false,
+            Ok(n) => n,
+            Err(_) => return false,
+        };
+        if first {
+            first = false;
+            if buf[..n.min(BINARY_SCAN_BYTES)].contains(&0) {
+                return false;
+            }
+        }
+        carry.extend_from_slice(&buf[..n]);
+        if String::from_utf8_lossy(&carry).to_lowercase().contains(query_lower) {
+            return true;
+        }
+        if carry.len() > keep {
+            carry.drain(..carry.len() - keep);
+        }
+    }
 }
 
 /// 不含 `*`/`?` 时按子串匹配；含通配符时按 `*`/`?` 匹配，均忽略大小写。
@@ -317,6 +379,41 @@ mod tests {
         options.max_depth = 2;
         let (hits, _) = collect(&dir, &options);
         assert!(hits.is_empty(), "深度 3 的文件不应被扫到");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod content_tests {
+    use super::*;
+
+    #[test]
+    fn content_search_finds_text_skips_binary_and_heavy_dirs() {
+        let dir = std::env::temp_dir().join(format!("aie-content-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::create_dir_all(dir.join("node_modules")).unwrap();
+        fs::write(dir.join("a.txt"), "hello 世界 TODO: fix").unwrap();
+        fs::write(dir.join("sub/b.rs"), "fn main() { /* todo */ }").unwrap();
+        fs::write(dir.join("node_modules/c.js"), "todo in deps").unwrap();
+        fs::write(dir.join("bin.dat"), b"todo\0\0binary").unwrap();
+        // 关键词跨 256KB 块边界
+        let mut big = vec![b'x'; CHUNK - 3];
+        big.extend_from_slice("NEEDLE-中文".as_bytes());
+        fs::write(dir.join("big.log"), &big).unwrap();
+
+        let mut opts = Options::new("TODO");
+        opts.content = true;
+        let mut hits = Vec::new();
+        search(&dir, &opts, &Cancel::new(), |h| hits.push(h.name)).unwrap();
+        hits.sort();
+        assert_eq!(hits, vec!["a.txt".to_string(), "b.rs".to_string()]);
+
+        let mut opts = Options::new("needle-中文");
+        opts.content = true;
+        let mut hits = Vec::new();
+        search(&dir, &opts, &Cancel::new(), |h| hits.push(h.name)).unwrap();
+        assert_eq!(hits, vec!["big.log".to_string()], "跨块关键词也能命中");
         let _ = fs::remove_dir_all(&dir);
     }
 }

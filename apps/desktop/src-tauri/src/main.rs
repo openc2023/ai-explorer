@@ -108,6 +108,8 @@ struct AppState {
     prefs: Arc<Mutex<prefs::Prefs>>,
     /// 颜色标签（独立 tags.json）。
     tags: Arc<Mutex<prefs::Tags>>,
+    /// 内容搜索任务：id → 共享结果。
+    content_searches: Arc<Mutex<HashMap<u64, Arc<ContentSearch>>>>,
     searches: Arc<Mutex<HashMap<u64, SearchJob>>>,
     search_seq: Arc<AtomicU64>,
     thumbs: Arc<Mutex<thumbs::Cache>>,
@@ -1801,6 +1803,106 @@ async fn archive_extract_items(
     Ok(dest.display().to_string())
 }
 
+// ---------------- 内容搜索（移植自 Waydir，见 crates/search） ----------------
+
+struct ContentSearch {
+    hits: Mutex<Vec<search::Hit>>,
+    done: std::sync::atomic::AtomicBool,
+    scanned: AtomicU64,
+    error: Mutex<Option<String>>,
+    cancel: task::Cancel,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ContentSnapshot {
+    hits: Vec<search::Hit>,
+    next: usize,
+    done: bool,
+    scanned: u64,
+    error: Option<String>,
+}
+
+/// 在 `root` 下按文件内容搜索（后台 Index 池，可取消，最多 2000 条）。
+#[tauri::command(async)]
+fn content_search_start(
+    state: State<'_, AppState>,
+    root: String,
+    query: String,
+    include_hidden: Option<bool>,
+) -> Result<u64, String> {
+    if query.trim().chars().count() < 2 {
+        return Err("内容搜索至少输入 2 个字符".into());
+    }
+    let id = state.search_seq.fetch_add(1, Ordering::Relaxed);
+    let job = Arc::new(ContentSearch {
+        hits: Mutex::new(Vec::new()),
+        done: std::sync::atomic::AtomicBool::new(false),
+        scanned: AtomicU64::new(0),
+        error: Mutex::new(None),
+        cancel: task::Cancel::new(),
+    });
+    state.content_searches.lock().map_err(|e| e.to_string())?.insert(id, job.clone());
+    let mut opts = search::Options::new(query);
+    opts.content = true;
+    opts.include_hidden = include_hidden.unwrap_or(false);
+    let rootp = PathBuf::from(root);
+    let j = job.clone();
+    state
+        .scheduler
+        .submit(ResourceClass::Index, Priority::Background, move |_c: &task::Cancel, _p: &task::ProgressSink| {
+            let res = search::search(&rootp, &opts, &j.cancel, |h| {
+                if let Ok(mut v) = j.hits.lock() {
+                    v.push(h);
+                }
+            });
+            match res {
+                Ok(stats) => j.scanned.store(stats.scanned, Ordering::Relaxed),
+                Err(e) => {
+                    if let Ok(mut g) = j.error.lock() {
+                        *g = Some(e);
+                    }
+                }
+            }
+            j.done.store(true, Ordering::Release);
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
+#[tauri::command(async)]
+fn content_search_poll(state: State<'_, AppState>, id: u64, since: Option<usize>) -> Result<ContentSnapshot, String> {
+    let job = state
+        .content_searches
+        .lock()
+        .map_err(|e| e.to_string())?
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| format!("搜索任务不存在：{id}"))?;
+    let since = since.unwrap_or(0);
+    let (hits, next) = {
+        let v = job.hits.lock().map_err(|e| e.to_string())?;
+        (v.get(since..).map(|s| s.to_vec()).unwrap_or_default(), v.len())
+    };
+    Ok(ContentSnapshot {
+        hits,
+        next,
+        done: job.done.load(Ordering::Acquire),
+        scanned: job.scanned.load(Ordering::Relaxed),
+        error: job.error.lock().ok().and_then(|g| g.clone()),
+    })
+}
+
+#[tauri::command(async)]
+fn content_search_cancel(state: State<'_, AppState>, id: u64) {
+    if let Ok(mut m) = state.content_searches.lock() {
+        if let Some(j) = m.remove(&id) {
+            j.cancel.cancel();
+        }
+    }
+}
+
 // ---------------- 颜色标签 ----------------
 
 #[derive(Serialize)]
@@ -2999,6 +3101,7 @@ fn main() {
             thumb_cancels: std::sync::Arc::new(Mutex::new(HashMap::new())),
             dir_sizes: Arc::new(Mutex::new(HashMap::new())),
             tags: Arc::new(Mutex::new(prefs::Tags::load(roaming_dir().join("tags.json")))),
+            content_searches: Arc::new(Mutex::new(HashMap::new())),
             dir_size_cancels: Arc::new(Mutex::new(HashMap::new())),
             watch: watch_service.clone(),
             indexes,
@@ -3141,6 +3244,9 @@ fn main() {
             dir_size,
             dir_size_cancel,
             tags_get,
+            content_search_start,
+            content_search_poll,
+            content_search_cancel,
             archive_open,
             archive_extract,
             archive_extract_items,

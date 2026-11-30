@@ -4457,9 +4457,12 @@
       input.placeholder =
         mode === "all"
           ? "全盘搜索：多个关键词用空格分隔，支持 * ?"
-          : "搜索当前目录（支持 * ?）";
+          : mode === "content"
+            ? "在文件内容里查找文本（忽略大小写，至少 2 个字符，按 Enter 开始）"
+            : "搜索当前目录（支持 * ?）";
     }
     if (mode === "all") refreshMftStatus();
+    else if (mode === "content") setSearchStatus(`在 ${searchState.root} 的文件内容中查找（跳过二进制、16MB 以上文件和 .git / node_modules）`);
     else setSearchStatus(`在 ${searchState.root} 中搜索`);
     if (input && input.value.trim()) runSearch();
   }
@@ -4579,6 +4582,10 @@
       apiSearchClose(searchState.id).catch(() => {});
       searchState.id = null;
     }
+    if (searchState.contentId != null) {
+      if (isDesktop) invoke("content_search_cancel", { id: searchState.contentId }).catch(() => {});
+      searchState.contentId = null;
+    }
     if (!silent) setSearchStatus("已停止搜索");
   }
 
@@ -4596,6 +4603,33 @@
     searchState.since = 0;
     searchState.cursor = -1;
     const results = $("#search-results");
+    if (searchState.mode === "content") {
+      if (!isDesktop) {
+        setSearchStatus("浏览器预览模式没有内容搜索");
+        return;
+      }
+      if (results) results.innerHTML = "";
+      setSearchStatus("内容搜索中…");
+      try {
+        const id = await invoke("content_search_start", { root: searchState.root, query, includeHidden: state.showHidden });
+        searchState.contentId = id;
+        searchState.since = 0;
+        const tick = async () => {
+          if (searchState.contentId !== id) return;
+          const snap = await invoke("content_search_poll", { id, since: searchState.since });
+          if (searchState.contentId !== id) return;
+          searchState.since = snap.next;
+          appendSearchHits(snap.hits);
+          if (snap.error) return setSearchStatus(`搜索失败：${snap.error}`);
+          setSearchStatus(snap.done ? `内容匹配 ${snap.next} 个文件 · 扫描 ${snap.scanned.toLocaleString()} 项` : `内容搜索中… 已找到 ${snap.next} 个`);
+          if (!snap.done) searchState.timer = setTimeout(tick, 300);
+        };
+        tick();
+      } catch (err) {
+        setSearchStatus(`搜索失败：${err && err.message ? err.message : err}`);
+      }
+      return;
+    }
     if (searchState.mode === "all") {
       const seq = ++searchState.seq;
       try {
