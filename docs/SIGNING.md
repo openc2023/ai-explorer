@@ -30,11 +30,11 @@
 2. 新建**公开**仓库（例如 `ai-explorer`），把本地仓库推上去：
    ```powershell
    cd C:\Users\USER\Downloads\esp32\ai-explorer
-   git remote add origin https://github.com/<你的用户名>/ai-explorer.git
+   git remote add origin https://github.com/openc2023/ai-explorer.git
    git push -u origin main
    ```
    `ref/`、`.toolchain/`、`target/`、`dist/`、`.cargo/config.toml` 已在 `.gitignore`，不会上传。
-3. README「代码签名策略」里把 `<你的 GitHub 用户名>` 换成实际用户名。
+3. README「代码签名策略」的批准人已填为 openc2023。
 
 ## 3. 先发一版未签名 Release
 

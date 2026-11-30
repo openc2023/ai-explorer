@@ -30,7 +30,7 @@ Windows 发布版计划使用 SignPath Foundation 的开源项目免费签名（
 > Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org)
 
 - 提交者与审阅者（Committers and reviewers）：[仓库成员](../../graphs/contributors)
-- 批准人（Approvers）：<你的 GitHub 用户名>
+- 批准人（Approvers）：[openc2023](https://github.com/openc2023)
 - 只签名本仓库源码经 GitHub Actions 自动构建出的产物，每次发布由批准人人工批准。
 
 隐私：除非用户明确要求（例如打开网络路径、调用用户自行安装的插件），本程序不会向任何网络系统传输信息。
