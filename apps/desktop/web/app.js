@@ -744,7 +744,111 @@
     const cur = activePath();
     renderPlaceList($("#places"), state.places, cur);
     renderFavorites(cur);
+    renderTagList();
     renderHistory(cur);
+  }
+
+  // ---------------- 颜色标签 ----------------
+
+  const TAG_COLORS = [
+    ["red", "红"],
+    ["orange", "橙"],
+    ["yellow", "黄"],
+    ["green", "绿"],
+    ["blue", "蓝"],
+    ["purple", "紫"],
+  ];
+  const tags = new Map(); // 小写路径 → { path, color }
+
+  async function loadTags() {
+    if (!isDesktop) {
+      tags.set("c:\\users\\user\\notes.md", { path: "C:\\Users\\USER\\notes.md", color: "red" });
+      tags.set("c:\\users\\user\\esp32", { path: "C:\\Users\\USER\\esp32", color: "blue" });
+      return;
+    }
+    try {
+      const list = await invoke("tags_get");
+      tags.clear();
+      for (const t of list) tags.set(t.path.toLowerCase(), t);
+    } catch {
+      /* 读不到标签不影响浏览 */
+    }
+  }
+
+  function tagOf(full) {
+    const t = tags.get(full.toLowerCase());
+    return t ? t.color : "";
+  }
+
+  async function setTags(paths, color) {
+    for (const path of paths) {
+      if (color) tags.set(path.toLowerCase(), { path, color });
+      else tags.delete(path.toLowerCase());
+    }
+    renderAll();
+    if (!isDesktop) return;
+    try {
+      await invoke("tags_set", { paths, color });
+    } catch (err) {
+      flash(`保存标签失败：${err && err.message ? err.message : err}`);
+    }
+  }
+
+  function moveTags(from, to) {
+    const fk = from.toLowerCase();
+    let moved = false;
+    for (const [k, t] of [...tags]) {
+      if (k === fk || k.startsWith(fk + "\\")) {
+        tags.delete(k);
+        const np = to + t.path.slice(from.length);
+        tags.set(np.toLowerCase(), { path: np, color: t.color });
+        moved = true;
+      }
+    }
+    if (moved && isDesktop) invoke("tags_move", { from, to }).catch(() => {});
+  }
+
+  function showTagMenu(paths, x, y) {
+    const current = paths.length === 1 ? tagOf(paths[0]) : "";
+    showContextMenu(
+      x,
+      y,
+      TAG_COLORS.map(([c, label]) => ({
+        label: `${current === c ? "✓ " : ""}${label}`,
+        swatch: c,
+        action: () => setTags(paths, c),
+      })).concat([{ separator: true }, { label: "移除标签", action: () => setTags(paths, "") }])
+    );
+  }
+
+  function renderTagList() {
+    const box = $("#tags");
+    if (!box) return;
+    box.innerHTML = "";
+    const counts = new Map();
+    for (const t of tags.values()) counts.set(t.color, (counts.get(t.color) || 0) + 1);
+    const row = document.createElement("div");
+    row.className = "tag-row";
+    for (const [c, label] of TAG_COLORS) {
+      const b = document.createElement("button");
+      b.className = `tag-chip tag-${c}` + (counts.get(c) ? "" : " empty");
+      b.title = `${label}色标签：${counts.get(c) || 0} 项（点击列出）`;
+      b.textContent = counts.get(c) ? String(counts.get(c)) : "";
+      b.addEventListener("click", () => showTagged(c, label));
+      row.appendChild(b);
+    }
+    box.appendChild(row);
+  }
+
+  function showTagged(color, label) {
+    openSearch(activePath(), "dir");
+    const items = [...tags.values()].filter((t) => t.color === color);
+    const results = $("#search-results");
+    if (results) results.innerHTML = "";
+    appendSearchHits(
+      items.map((t) => ({ name: baseName(t.path), path: t.path, is_dir: !/\.[^\\.]+$/.test(baseName(t.path)) }))
+    );
+    setSearchStatus(`${label}色标签 · ${items.length} 项${items.length ? "" : "（右键文件 → 颜色标签）"}`);
   }
 
   function placeElement(label, path, glyphText, active, title) {
@@ -1644,6 +1748,12 @@
     if (k === "name") {
       el.textContent = entry.name;
       el.title = entry.name;
+      const tag = p && p.path ? tagOf(joinPath(p.path, entry.name)) : "";
+      if (tag) {
+        const dot = document.createElement("i");
+        dot.className = `tag-dot tag-${tag}`;
+        el.prepend(dot);
+      }
     } else if (k === "mtime") {
       el.textContent = fmtTime(entry.mtimeMs);
       // 按修改时间上色：1 小时内 / 今天 / 一周内，越新越醒目（一眼看出刚改过的文件）。
@@ -3318,6 +3428,7 @@
     if (!name || name === e.name) return;
     try {
       const newPath = await apiRename(joinPath(p.path, e.name), name);
+      moveTags(joinPath(p.path, e.name), newPath);
       pushUndo({ label: `重命名 ${e.name}`, run: () => apiRename(newPath, e.name) });
       flash(`已重命名：${name}（Ctrl+Z 撤销）`);
       reloadPane(p);
@@ -3360,6 +3471,11 @@
       const btn = document.createElement("button");
       btn.className = "ctx-item" + (item.danger ? " danger" : "");
       btn.textContent = item.label;
+      if (item.swatch) {
+        const sw = document.createElement("i");
+        sw.className = `tag-dot tag-${item.swatch}`;
+        btn.prepend(sw);
+      }
       if (item.hint) {
         const hint = document.createElement("span");
         hint.className = "ctx-hint";
@@ -3434,6 +3550,11 @@
             flash(`打开资源管理器失败：${err && err.message ? err.message : err}`);
           });
         },
+      },
+      {
+        label: "颜色标签…",
+        // 推迟到本次点击处理完再弹：否则同一次点击会被全局“点空白关菜单”立即关掉
+        action: () => setTimeout(() => showTagMenu(selectedPaths(p), x, y), 0),
       },
       { separator: true },
       {
@@ -4687,6 +4808,7 @@
     } catch {
       /* 配置读不到不影响浏览 */
     }
+    await loadTags();
 
     const historyClear = $("#history-clear");
     if (historyClear) {

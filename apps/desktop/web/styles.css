@@ -6,6 +6,12 @@
 
 :root {
   --icon-col: 22px;
+  --tag-red: #e5534b;
+  --tag-orange: #e0823d;
+  --tag-yellow: #d4b106;
+  --tag-green: #46a758;
+  --tag-blue: #3e8ed0;
+  --tag-purple: #9a6dd7;
   --row-h: 24px;
   --mono: "Cascadia Mono", "JetBrains Mono", "Consolas", ui-monospace, monospace;
   --sans: "Inter", "Segoe UI Variable Text", "Microsoft YaHei UI", system-ui, sans-serif;
@@ -2197,4 +2203,53 @@ button:focus-visible,
 
 .row .size.dir-size.pending {
   color: var(--fg-faint);
+}
+
+/* ---------- 颜色标签 ---------- */
+
+.tag-red { --tag: var(--tag-red); }
+.tag-orange { --tag: var(--tag-orange); }
+.tag-yellow { --tag: var(--tag-yellow); }
+.tag-green { --tag: var(--tag-green); }
+.tag-blue { --tag: var(--tag-blue); }
+.tag-purple { --tag: var(--tag-purple); }
+
+.tag-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--tag);
+  margin-right: 6px;
+  vertical-align: 1px;
+  flex: none;
+}
+
+.tag-row {
+  display: flex;
+  gap: 6px;
+  padding: 4px 8px 6px;
+}
+
+.tag-chip {
+  width: 22px;
+  height: 18px;
+  border-radius: 4px;
+  border: 1px solid var(--tag);
+  background: color-mix(in srgb, var(--tag) 22%, transparent);
+  color: var(--fg);
+  font: 10px var(--mono);
+  padding: 0;
+  cursor: default;
+}
+
+.tag-chip.empty {
+  background: transparent;
+  opacity: 0.55;
+}
+
+.tag-chip:hover {
+  background: var(--tag);
+  color: var(--on-accent);
+  opacity: 1;
 }

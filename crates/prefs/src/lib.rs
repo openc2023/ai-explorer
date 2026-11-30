@@ -4,6 +4,9 @@
 //! - 收藏与历史都按路径大小写不敏感去重；
 //! - 只存字符串与简单结构，不依赖 UI/文件系统实现，便于测试。
 
+pub mod tags;
+pub use tags::Tags;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 

@@ -106,6 +106,8 @@ struct AppState {
     last_dir: Arc<Mutex<Option<PathBuf>>>,
     /// 收藏 / 最近访问 / 拖入冲突策略。
     prefs: Arc<Mutex<prefs::Prefs>>,
+    /// 颜色标签（独立 tags.json）。
+    tags: Arc<Mutex<prefs::Tags>>,
     searches: Arc<Mutex<HashMap<u64, SearchJob>>>,
     search_seq: Arc<AtomicU64>,
     thumbs: Arc<Mutex<thumbs::Cache>>,
@@ -1675,6 +1677,45 @@ fn open_data_dir(which: String) -> Result<(), String> {
     shell::open_path(&dir).map_err(|e| e.to_string())
 }
 
+// ---------------- 颜色标签 ----------------
+
+#[derive(Serialize)]
+struct TagDto {
+    path: String,
+    color: String,
+}
+
+#[tauri::command(async)]
+fn tags_get(state: State<'_, AppState>) -> Result<Vec<TagDto>, String> {
+    let t = state.tags.lock().map_err(|e| e.to_string())?;
+    Ok(t.all().into_iter().map(|(path, color)| TagDto { path, color }).collect())
+}
+
+/// 给多个路径设置颜色（空串 = 移除）。
+#[tauri::command(async)]
+fn tags_set(state: State<'_, AppState>, paths: Vec<String>, color: String) -> Result<(), String> {
+    let mut t = state.tags.lock().map_err(|e| e.to_string())?;
+    let mut changed = false;
+    for p in &paths {
+        changed |= t.set(p, &color);
+    }
+    if changed {
+        t.save()?;
+    }
+    Ok(())
+}
+
+/// 本程序内重命名/移动后迁移标签（目录连同子项）。
+#[tauri::command(async)]
+fn tags_move(state: State<'_, AppState>, from: String, to: String) -> Result<usize, String> {
+    let mut t = state.tags.lock().map_err(|e| e.to_string())?;
+    let n = t.move_path(&from, &to);
+    if n > 0 {
+        t.save()?;
+    }
+    Ok(n)
+}
+
 // ---------------- 文件夹大小 ----------------
 
 #[derive(Serialize)]
@@ -2819,6 +2860,7 @@ fn main() {
             ))),
             thumb_cancels: std::sync::Arc::new(Mutex::new(HashMap::new())),
             dir_sizes: Arc::new(Mutex::new(HashMap::new())),
+            tags: Arc::new(Mutex::new(prefs::Tags::load(roaming_dir().join("tags.json")))),
             dir_size_cancels: Arc::new(Mutex::new(HashMap::new())),
             watch: watch_service.clone(),
             indexes,
@@ -2960,6 +3002,9 @@ fn main() {
             take_open_requests,
             dir_size,
             dir_size_cancel,
+            tags_get,
+            tags_set,
+            tags_move,
             open_terminal,
             open_data_dir,
             mft_status,
