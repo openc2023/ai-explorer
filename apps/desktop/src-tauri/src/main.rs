@@ -111,6 +111,9 @@ struct AppState {
     thumbs: Arc<Mutex<thumbs::Cache>>,
     thumb_disk: Arc<Mutex<thumbs::DiskCache>>,
     thumb_cancels: Arc<Mutex<HashMap<u64, task::Cancel>>>,
+    /// 文件夹大小缓存：小写路径 → (目录修改时间, 结果)；离开文件夹时前端取消排队请求。
+    dir_sizes: Arc<Mutex<HashMap<String, (i64, ops::DirSize)>>>,
+    dir_size_cancels: Arc<Mutex<HashMap<u64, Arc<std::sync::atomic::AtomicBool>>>>,
     watch: Option<Arc<watch::WatchService>>,
     indexes: Arc<Mutex<HashMap<String, Arc<IndexShared>>>>,
     /// 当前可见的文件夹行（物理像素坐标），拖入时用于定位投放目标。
@@ -1672,6 +1675,71 @@ fn open_data_dir(which: String) -> Result<(), String> {
     shell::open_path(&dir).map_err(|e| e.to_string())
 }
 
+// ---------------- 文件夹大小 ----------------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DirSizeDto {
+    bytes: u64,
+    files: u64,
+    dirs: u64,
+    partial: bool,
+}
+
+/// 计算文件夹大小（后台 Index 池，单个最多 20 秒，超时返回已统计部分）。
+/// 结果按目录修改时间缓存：目录本身有增删会失效（深层改动不会，属已知取舍）。
+#[tauri::command]
+async fn dir_size(state: State<'_, AppState>, path: String, token: Option<u64>) -> Result<DirSizeDto, String> {
+    let key = path.to_lowercase();
+    let stamp = std::fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    if let Ok(cache) = state.dir_sizes.lock() {
+        if let Some((s, v)) = cache.get(&key) {
+            if *s == stamp && !v.partial {
+                return Ok(DirSizeDto { bytes: v.bytes, files: v.files, dirs: v.dirs, partial: false });
+            }
+        }
+    }
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if let (Some(t), Ok(mut m)) = (token, state.dir_size_cancels.lock()) {
+        m.insert(t, flag.clone());
+    }
+    let class = pool_class_for(&path);
+    let class = if class == ResourceClass::LocalIo { ResourceClass::Index } else { class };
+    let p = PathBuf::from(&path);
+    let f2 = flag.clone();
+    let result = run_in_pool(state.scheduler.clone(), class, Duration::from_secs(30), move || {
+        Ok(ops::dir_size(&p, Duration::from_secs(20), || f2.load(Ordering::Relaxed)))
+    })
+    .await;
+    if let (Some(t), Ok(mut m)) = (token, state.dir_size_cancels.lock()) {
+        m.remove(&t);
+    }
+    let v = result?;
+    if let Ok(mut cache) = state.dir_sizes.lock() {
+        if cache.len() > 4096 {
+            cache.clear();
+        }
+        cache.insert(key, (stamp, v));
+    }
+    Ok(DirSizeDto { bytes: v.bytes, files: v.files, dirs: v.dirs, partial: v.partial })
+}
+
+#[tauri::command(async)]
+fn dir_size_cancel(state: State<'_, AppState>, tokens: Vec<u64>) {
+    if let Ok(m) = state.dir_size_cancels.lock() {
+        for t in tokens {
+            if let Some(f) = m.get(&t) {
+                f.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
 /// 系统右键菜单（资源管理器同款，含第三方扩展）。在隔离子进程里弹出，扩展崩溃/挂死不影响主窗口。
 /// `x`/`y` 为屏幕物理像素；省略时在鼠标处弹出。返回所选命令的规范动词（取消为 null）。
 #[tauri::command]
@@ -2750,6 +2818,8 @@ fn main() {
                 256 * 1024 * 1024,
             ))),
             thumb_cancels: std::sync::Arc::new(Mutex::new(HashMap::new())),
+            dir_sizes: Arc::new(Mutex::new(HashMap::new())),
+            dir_size_cancels: Arc::new(Mutex::new(HashMap::new())),
             watch: watch_service.clone(),
             indexes,
             drop_zones: std::sync::Arc::new(Mutex::new(Vec::new())),
@@ -2888,6 +2958,8 @@ fn main() {
             settings_set_autostart,
             settings_set_folder_mode,
             take_open_requests,
+            dir_size,
+            dir_size_cancel,
             open_terminal,
             open_data_dir,
             mft_status,

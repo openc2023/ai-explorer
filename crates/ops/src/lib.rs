@@ -7,11 +7,13 @@
 //! - 同卷移动用 rename，跨卷（EXDEV）才退化为复制 + 删除。
 
 mod copy;
+mod dirsize;
 mod error;
 mod quarantine;
 mod remove;
 
 pub use copy::{copy_entry, move_entry, Conflict, CopyOptions};
+pub use dirsize::{dir_size, DirSize};
 pub use error::{OpsError, OpsResult};
 pub use quarantine::{Quarantine, Quarantined};
 pub use remove::remove_entry;

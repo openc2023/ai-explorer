@@ -1579,6 +1579,65 @@
     return i > 0 ? `${entry.name.slice(i + 1).toUpperCase()} 文件` : "文件";
   }
 
+  // ---------------- 文件夹大小（后台排队计算可见子文件夹） ----------------
+
+  const dirSizeCache = new Map(); // 小写路径 → {bytes, partial} | "pending"
+  const dirSizeQueue = [];
+  const dirSizeActive = new Map(); // token → path
+  let dirSizeToken = 1;
+
+  function dirSizesEnabled() {
+    try {
+      return localStorage.getItem("ae.dirsize") !== "0";
+    } catch {
+      return true;
+    }
+  }
+
+  function wantDirSize(full) {
+    if (!isDesktop || !dirSizesEnabled()) return;
+    if (/^\\\\/.test(full) || /\.(zip|7z|rar|tar|gz|tgz|bz2|xz|cab|iso)!/i.test(full)) return; // 网络路径、压缩包内不算
+    const key = full.toLowerCase();
+    if (dirSizeCache.has(key)) return;
+    dirSizeCache.set(key, "pending");
+    dirSizeQueue.push(full);
+    pumpDirSizes();
+  }
+
+  function pumpDirSizes() {
+    while (dirSizeActive.size < 2 && dirSizeQueue.length) {
+      const path = dirSizeQueue.shift();
+      const token = dirSizeToken++;
+      dirSizeActive.set(token, path);
+      invoke("dir_size", { path, token })
+        .then((r) => dirSizeCache.set(path.toLowerCase(), r))
+        .catch(() => dirSizeCache.delete(path.toLowerCase()))
+        .finally(() => {
+          dirSizeActive.delete(token);
+          scheduleDirSizeRender();
+          pumpDirSizes();
+        });
+    }
+  }
+
+  let dirSizeRenderTimer = null;
+  function scheduleDirSizeRender() {
+    if (dirSizeRenderTimer) return;
+    dirSizeRenderTimer = setTimeout(() => {
+      dirSizeRenderTimer = null;
+      for (const pane of panes.values()) if (pane.viewEls) renderRows(pane);
+    }, 150);
+  }
+
+  /** 切换文件夹：丢掉排队中的、取消正在算的（结果缓存保留）。 */
+  function cancelDirSizes() {
+    for (const path of dirSizeQueue) dirSizeCache.delete(path.toLowerCase());
+    dirSizeQueue.length = 0;
+    const tokens = [...dirSizeActive.keys()];
+    if (tokens.length && isDesktop) invoke("dir_size_cancel", { tokens }).catch(() => {});
+    for (const path of dirSizeActive.values()) dirSizeCache.delete(path.toLowerCase());
+  }
+
   function cellFor(k, entry, p) {
     const el = document.createElement("span");
     el.className = k;
@@ -1594,6 +1653,19 @@
       else if (entry.mtimeMs && age < 7 * 86400e3) el.classList.add("age-week");
     } else if (k === "size") {
       el.textContent = entry.kind === "dir" ? "" : fmtSize(entry.size);
+      if (entry.kind === "dir" && p && p.path && dirSizesEnabled() && isDesktop) {
+        const full = joinPath(p.path, entry.name);
+        const v = dirSizeCache.get(full.toLowerCase());
+        if (v && v !== "pending") {
+          el.textContent = (v.partial ? "≥ " : "") + fmtSize(v.bytes);
+          el.title = `${v.files.toLocaleString()} 个文件，${v.dirs.toLocaleString()} 个子文件夹${v.partial ? "（未统计完：超时、取消或无权限）" : ""}`;
+          el.classList.add("dir-size");
+        } else {
+          el.textContent = "…";
+          el.classList.add("dir-size", "pending");
+          if (!v) wantDirSize(full);
+        }
+      }
       if (entry.kind !== "dir" && entry.size != null) el.title = `${entry.size.toLocaleString()} 字节`;
     } else if (k === "type") {
       el.textContent = typeLabel(entry);
@@ -2058,6 +2130,7 @@
   }
 
   function navigate(path, record = true) {
+    cancelDirSizes();
     const leaving = panes.get(activePath());
     if (leaving && leaving.filter && leaving.path !== path) {
       leaving.filter = "";
@@ -2480,6 +2553,21 @@
         )
       );
 
+      sec.appendChild(
+        settingsLine(
+          "文件夹大小",
+          settingsToggle(dirSizesEnabled(), (on) => {
+            try {
+              localStorage.setItem("ae.dirsize", on ? "1" : "0");
+            } catch {
+              /* ignore */
+            }
+            if (!on) cancelDirSizes();
+            renderAll();
+          }),
+          settingsNote("后台逐个计算可见子文件夹的大小，单个最多 20 秒，超时显示“≥”；网络路径不计算")
+        )
+      );
       sec.appendChild(
         settingsLine(
           "隐藏文件",

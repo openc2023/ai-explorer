@@ -2190,3 +2190,11 @@ button:focus-visible,
 .row .mtime.age-week {
   color: var(--fg);
 }
+
+.row .size.dir-size {
+  color: var(--fg-dim);
+}
+
+.row .size.dir-size.pending {
+  color: var(--fg-faint);
+}
